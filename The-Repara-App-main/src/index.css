@@ -1,0 +1,115 @@
+@import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=Inter:wght@400;500;600;700;800&display=swap');
+@import "tailwindcss";
+
+/*
+  Repara design tokens.
+  Brand feel: premium, warm, trustworthy - "boutique concierge", not "discount gig bazaar".
+  Palette stays inside warm coffee / cream / gold-caramel tones on purpose - no blue/purple
+  "AI startup" gradients anywhere in this file.
+*/
+@theme {
+  /* Primary - Coffee Brown */
+  --color-coffee: #5C3A24;
+  --color-coffee-dark: #4A2E1F;
+  --color-coffee-light: #7A503A;
+
+  /* Base - Cream White */
+  --color-cream: #FAF3E7;
+  --color-cream-alt: #F5EDE0;
+
+  /* Secondary Accent - Muted Gold-Caramel */
+  --color-gold: #C9973F;
+  --color-gold-light: #DBB876;
+
+  /* Supporting neutral - Espresso (body text on cream, >=4.5:1 contrast) */
+  --color-espresso: #2D1B17;
+
+  /* Semantic colors, desaturated to stay inside the warm palette */
+  --color-success: #6B8F5C;
+  --color-warning: #C97A3F;
+  --color-error: #B5533C;
+
+  /* Typography */
+  --font-display: 'Fraunces', 'Georgia', serif;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  /* Radii for tactile, rounded cards */
+  --radius-card: 1.25rem;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-text-size-adjust: 100%;
+    overflow-x: hidden;
+    width: 100%;
+  }
+
+  body {
+    background-color: var(--color-cream);
+    color: var(--color-espresso);
+    font-family: var(--font-sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+    width: 100%;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  /* Visible focus states for keyboard / accessibility navigation */
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid var(--color-gold);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  ::selection {
+    background-color: var(--color-gold);
+    color: var(--color-cream);
+  }
+
+  /* Minimum 44px tap targets for primary interactive elements */
+  button, a[role="button"] {
+    min-height: 44px;
+  }
+
+  /* Respect prefers-reduced-motion: disable non-essential animation/transition */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  /* Slim, warm-toned scrollbar instead of default browser chrome */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: color-mix(in srgb, var(--color-coffee) 30%, transparent);
+    border-radius: 999px;
+  }
+}
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}

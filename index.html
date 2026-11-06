@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+    <link rel="icon" type="image/png" href="/src/assets/images/app_icon_logo_1780138992119.png" />
+    <title>Repara App — Freelance & Artisan Service Marketplace</title>
+    <meta name="description" content="A high-fidelity freelance repair and blue-collar service marketplace localized for Cameroon." />
+    <meta property="og:title" content="Repara App — Freelance & Artisan Service Marketplace" />
+    <meta property="og:description" content="A high-fidelity freelance repair and blue-collar service marketplace localized for Cameroon." />
+    <script>
+      // HMR is disabled in AI Studio container proxy environment.
+      // Gracefully silence harmless Vite client WebSocket disconnect warnings.
+      window.addEventListener('error', function(e) {
+        if (e && (
+          (e.message && e.message.includes('WebSocket closed without opened')) ||
+          (e.filename && e.filename.includes('@vite/client'))
+        )) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return true;
+        }
+      }, true);
+      window.addEventListener('unhandledrejection', function(e) {
+        if (e && e.reason && (
+          (e.reason.message && e.reason.message.includes('WebSocket closed without opened')) ||
+          (String(e.reason).includes('WebSocket closed without opened'))
+        )) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

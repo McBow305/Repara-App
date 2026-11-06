@@ -1,0 +1,219 @@
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useLanguage } from '../context/LanguageContext';
+import { Settings, HelpCircle, Star, MessageSquare } from 'lucide-react';
+import { FaqModal } from '../components/FaqModal';
+import { RateAppModal } from '../components/RateAppModal';
+import { AiChat } from '../components/AiChat';
+import { motion } from 'motion/react';
+
+export const LandingPage = () => {
+  const navigate = useNavigate();
+  const { t, locale, setLocale } = useLanguage();
+  
+  const [showFaq, setShowFaq] = useState(false);
+  const [showRate, setShowRate] = useState(false);
+  const [showChat, setShowChat] = useState(false);
+
+  const containerVariants = {
+    hidden: { opacity: 0 },
+    visible: { 
+      opacity: 1,
+      transition: { staggerChildren: 0.1, delayChildren: 0.2 }
+    }
+  };
+
+  const itemVariants = {
+    hidden: { opacity: 0, y: 20 },
+    visible: { 
+      opacity: 1, 
+      y: 0,
+      transition: { type: "spring" as const, stiffness: 100, damping: 20 }
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-futuristic flex items-center justify-center p-3 sm:p-6 relative overflow-x-hidden w-full max-w-[100vw]">
+      
+      {/* Modals */}
+      {showFaq && <FaqModal onClose={() => setShowFaq(false)} />}
+      {showRate && <RateAppModal onClose={() => setShowRate(false)} />}
+      {showChat && <AiChat onClose={() => setShowChat(false)} />}
+
+      {/* Language Toggle Form Control */}
+      <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }} className="absolute top-3 right-3 sm:top-6 sm:right-6 z-50 flex items-center gap-1.5 sm:gap-2 bg-coffee/80 backdrop-blur-md p-1 rounded-full border border-cream/20">
+        <button
+          onClick={() => setLocale('en')}
+          className={`px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium transition-all ${locale === 'en' ? 'bg-cream text-coffee' : 'text-cream hover:bg-white/10'}`}
+        >
+          EN
+        </button>
+        <button
+          onClick={() => setLocale('fr')}
+          className={`px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium transition-all ${locale === 'fr' ? 'bg-cream text-coffee' : 'text-cream hover:bg-white/10'}`}
+        >
+          FR
+        </button>
+      </motion.div>
+
+      <motion.div 
+        variants={containerVariants}
+        initial="hidden"
+        animate="visible"
+        className="w-full max-w-3xl relative z-10 flex flex-col items-center pt-8 sm:pt-0"
+      >
+        {/* Futuristic Card Panel */}
+        <motion.div variants={itemVariants} className="w-full bg-coffee-dark/80 backdrop-blur-xl border border-cream/30 rounded-2xl sm:rounded-3xl p-4 sm:p-8 md:p-12 mb-6 sm:mb-8 shadow-2xl relative overflow-hidden">
+          
+          {/* Decorative Corner Elements */}
+          <div className="absolute top-0 left-0 w-10 sm:w-16 h-10 sm:h-16 border-t-2 border-l-2 border-cream/50 rounded-tl-2xl sm:rounded-tl-3xl"></div>
+          <div className="absolute top-0 right-0 w-10 sm:w-16 h-10 sm:h-16 border-t-2 border-r-2 border-cream/50 rounded-tr-2xl sm:rounded-tr-3xl"></div>
+          <div className="absolute bottom-0 left-0 w-10 sm:w-16 h-10 sm:h-16 border-b-2 border-l-2 border-cream/50 rounded-bl-2xl sm:rounded-bl-3xl"></div>
+          <div className="absolute bottom-0 right-0 w-10 sm:w-16 h-10 sm:h-16 border-b-2 border-r-2 border-cream/50 rounded-br-2xl sm:rounded-br-3xl"></div>
+
+          <div className="flex items-center gap-2.5 sm:gap-3 mb-4 sm:mb-6">
+            <motion.div whileHover={{ rotate: 180 }} transition={{ duration: 0.5 }} className="w-9 h-9 sm:w-10 sm:h-10 rounded-full border-2 border-gold flex items-center justify-center bg-espresso shadow-[0_0_15px_rgba(255,215,0,0.5)] shrink-0">
+               <span className="text-gold font-display font-bold text-lg sm:text-xl drop-shadow-md">R</span>
+            </motion.div>
+            <h1 className="text-xl sm:text-2xl md:text-3xl font-display font-bold text-cream drop-shadow-lg tracking-wide">
+              {locale === 'en' ? 'What Is REPARA?' : 'Qu\'est-ce que REPARA ?'}
+            </h1>
+          </div>
+
+          <p className="text-cream/90 text-sm sm:text-lg mb-6 sm:mb-8 leading-relaxed">
+            {locale === 'en' 
+              ? 'A freelance marketplace app connecting buyers who need digital services with sellers (freelancers) who offer them — all through pre-packaged services called "Gigs."'
+              : 'Une application de place de marché freelance connectant les acheteurs ayant besoin de services avec des vendeurs (freelances), sous forme de services pré-packagés appelés "Gigs".'
+            }
+          </p>
+
+          <h2 className="text-lg sm:text-xl font-display font-bold text-cream mb-4 sm:mb-6 flex items-center gap-2">
+            <Settings className="text-gold shrink-0" size={20} />
+            {locale === 'en' ? 'How It Works (In 4 Steps)' : 'Comment ça marche (En 4 Étapes)'}
+          </h2>
+
+          <div className="space-y-4 sm:space-y-6 text-cream/80 text-sm sm:text-base">
+            <motion.div variants={itemVariants}>
+              <h3 className="font-bold text-cream text-base sm:text-lg flex items-center gap-2">
+                <span className="bg-coffee border border-cream/30 w-6 h-6 rounded flex items-center justify-center text-xs sm:text-sm font-mono text-gold shrink-0">1</span> 
+                {locale === 'en' ? 'Browse or Create Gigs' : 'Parcourir ou Créer des Gigs'}
+              </h3>
+              <p className="pl-8 text-sm mt-1 leading-relaxed">
+                {locale === 'en' ? 'Buy a service: Search for experts. Sell a service: Post your skills with clear pricing and availability.' : 'Achetez un service: Cherchez des experts. Vendez un service: Publiez vos compétences avec prix et disponibilité.'}
+              </p>
+            </motion.div>
+            
+            <motion.div variants={itemVariants}>
+              <h3 className="font-bold text-cream text-lg flex items-center gap-2">
+                <span className="bg-coffee border border-cream/30 w-6 h-6 rounded flex items-center justify-center text-sm font-mono text-gold">2</span> 
+                {locale === 'en' ? 'Direct P2P Payment' : 'Paiement Direct P2P'}
+              </h3>
+              <p className="pl-8 text-sm mt-1 leading-relaxed">
+                {locale === 'en' ? 'Select a package, share requirements, and pay via P2P. Repara will NEVER ask for payment of any kind. All payment methods will be discussed directly.' : 'Choisis un paquet, partage tes besoins et paie via P2P. Repara ne demandera JAMAIS de paiement. Tout est discuté directement.'}
+              </p>
+            </motion.div>
+            
+            <motion.div variants={itemVariants}>
+              <h3 className="font-bold text-cream text-lg flex items-center gap-2">
+                <span className="bg-coffee border border-cream/30 w-6 h-6 rounded flex items-center justify-center text-sm font-mono text-gold">3</span> 
+                {locale === 'en' ? 'Communicate & Deliver' : 'Communiquer & Livrer'}
+              </h3>
+              <p className="pl-8 text-sm mt-1 leading-relaxed">
+                {locale === 'en' ? 'Chat in-app to share files, ask questions, and track progress. Sellers deliver work by the deadline.' : 'Discutez dans l\'app pour partager des fichiers, poser des questions, et suivre l\'avancement.'}
+              </p>
+            </motion.div>
+            
+            <motion.div variants={itemVariants}>
+              <h3 className="font-bold text-cream text-lg flex items-center gap-2">
+                <span className="bg-coffee border border-cream/30 w-6 h-6 rounded flex items-center justify-center text-sm font-mono text-gold">4</span> 
+                {locale === 'en' ? 'Complete & Review' : 'Terminer & Évaluer'}
+              </h3>
+              <p className="pl-8 text-sm mt-1 leading-relaxed">
+                {locale === 'en' ? 'Approve the delivery. Both parties leave reviews to build reputation.' : 'Approuvez la livraison. Les deux parties laissent des avis pour bâtir la réputation.'}
+              </p>
+            </motion.div>
+          </div>
+        </motion.div>
+
+        {/* Action Buttons */}
+        <motion.div variants={itemVariants} className="w-full max-w-sm flex flex-col gap-3 sm:gap-4 px-2 sm:px-0">
+          <motion.button 
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => navigate('/auth?tab=freelancer')}
+            className="w-full bg-gradient-to-r from-coffee to-espresso text-cream border-2 border-cream/30 py-3 sm:py-4 rounded-xl font-display font-bold text-base sm:text-lg hover:border-gold hover:shadow-[0_0_20px_rgba(255,215,0,0.3)] transition-all duration-300"
+          >
+            {locale === 'en' ? 'For Freelancer' : 'Pour les Freelances'}
+          </motion.button>
+          
+          <motion.button 
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => navigate('/auth?tab=business')}
+            className="w-full bg-gradient-to-r from-coffee/80 to-espresso/80 text-cream border-2 border-cream/30 py-3 sm:py-4 rounded-xl font-display font-bold text-base sm:text-lg hover:border-gold hover:shadow-[0_0_20px_rgba(255,215,0,0.3)] transition-all duration-300"
+          >
+            {locale === 'en' ? 'For Business' : 'Pour les Entreprises'}
+          </motion.button>
+        </motion.div>
+
+        {/* Footer Pills */}
+        <motion.div variants={itemVariants} className="flex flex-wrap justify-center gap-2 sm:gap-4 mt-6 sm:mt-8 w-full px-2">
+          <motion.button 
+            whileHover={{ scale: 1.05, y: -2 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => setShowFaq(true)}
+            className="flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-coffee/60 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee transition-colors whitespace-nowrap text-xs sm:text-sm"
+          >
+            <HelpCircle size={15} className="shrink-0" />
+            <span className="font-medium">FAQ</span>
+          </motion.button>
+          <motion.button 
+            whileHover={{ scale: 1.05, y: -2 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => setShowRate(true)}
+            className="flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-coffee/60 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee transition-colors whitespace-nowrap text-xs sm:text-sm"
+          >
+            <Star size={15} className="text-gold shrink-0" />
+            <span className="font-medium">Rate this App</span>
+          </motion.button>
+          <motion.button 
+            whileHover={{ scale: 1.05, y: -2 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={() => setShowChat(true)}
+            className="flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-coffee/60 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee transition-colors whitespace-nowrap text-xs sm:text-sm"
+          >
+            <MessageSquare size={15} className="shrink-0" />
+            <span className="font-medium">Ask Repara</span>
+          </motion.button>
+        </motion.div>
+
+        <motion.div variants={itemVariants} className="mt-6 sm:mt-8 flex flex-wrap justify-center items-center gap-2 sm:gap-4 text-[11px] sm:text-xs text-cream/70 text-center px-2">
+          <button onClick={() => navigate('/legal?tab=terms')} className="hover:text-gold transition-colors">
+            {locale === 'en' ? 'Terms & Conditions' : 'Conditions Générales'}
+          </button>
+          <span>•</span>
+          <button onClick={() => navigate('/legal?tab=privacy')} className="hover:text-gold transition-colors">
+            {locale === 'en' ? 'Privacy Policy' : 'Confidentialité'}
+          </button>
+          <span>•</span>
+          <button onClick={() => navigate('/legal?tab=cookies')} className="hover:text-gold transition-colors">
+            {locale === 'en' ? 'Cookie Policy' : 'Gestion des Témoins'}
+          </button>
+          <span>•</span>
+          <button onClick={() => navigate('/legal?tab=refund')} className="hover:text-gold transition-colors">
+            {locale === 'en' ? 'Refund Policy' : 'Remboursements'}
+          </button>
+          <span>•</span>
+          <button onClick={() => navigate('/legal?tab=company')} className="hover:text-gold transition-colors">
+            {locale === 'en' ? 'Company Details' : 'Mentions Légales'}
+          </button>
+        </motion.div>
+
+        <motion.p variants={itemVariants} className="mt-4 text-cream/40 text-xs tracking-widest font-mono">
+          REPARA INC • DOUALA & YAOUNDÉ, CAMEROON • ALL RIGHTS RESERVED
+        </motion.p>
+
+      </motion.div>
+    </div>
+  );
+};
