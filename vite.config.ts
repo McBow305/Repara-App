@@ -28,7 +28,6 @@ export default defineConfig(({mode}) => {
           manualChunks: {
             vendor: ['react', 'react-dom', 'react-router-dom'],
             motion: ['motion'],
-            firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
             supabase: ['@supabase/supabase-js'],
             icons: ['lucide-react'],
           },

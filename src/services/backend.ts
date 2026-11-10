@@ -179,6 +179,16 @@ function mapRowToNotification(row: any): AppNotification {
 const getApiBase = () =>
   typeof window !== 'undefined' ? '' : 'http://localhost:3000';
 
+const getAuthHeaders = (): Record<string, string> => {
+  const token = typeof window !== 'undefined'
+    ? (localStorage.getItem('repara_admin_token') || localStorage.getItem('repara_session_token') || '')
+    : '';
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {})
+  };
+};
+
 const DEMO_USER_IDS = [
   'a1111111-1111-4111-8111-111111111101',
   'a2222222-2222-4222-8222-222222222202',
@@ -222,7 +232,7 @@ export const backend = {
         const json = await res.json();
         if (json.users && Array.isArray(json.users)) {
           return json.users
-            .filter((u: any) => u && !DEMO_USER_IDS.includes(u.id) && !u.email?.endsWith('@repara.demo') && !u.email?.endsWith('@repara.internal'))
+            .filter((u: any) => u && u.id !== '99999999-9999-4999-8999-999999999999')
             .map(mapProfileToUser);
         }
       }
@@ -235,7 +245,7 @@ export const backend = {
       const { data, error } = await supabase.from('profiles').select('*');
       if (!error && data && data.length > 0) {
         return data
-          .filter((u: any) => u && !DEMO_USER_IDS.includes(u.id) && !u.email?.endsWith('@repara.demo') && !u.email?.endsWith('@repara.internal'))
+          .filter((u: any) => u && u.id !== '99999999-9999-4999-8999-999999999999')
           .map(mapProfileToUser);
       }
     } catch (e) {
@@ -253,7 +263,7 @@ export const backend = {
         const json = await res.json();
         if (json.gigs && Array.isArray(json.gigs)) {
           return json.gigs
-            .filter((g: any) => g && !DEMO_GIG_IDS.includes(String(g.id)) && !DEMO_USER_IDS.includes(String(g.seller_id)))
+            .filter((g: any) => g && g.id)
             .map(mapRowToGig);
         }
       }
@@ -270,7 +280,7 @@ export const backend = {
       }
       if (data && data.length > 0) {
         return data
-          .filter((g: any) => g && !DEMO_GIG_IDS.includes(String(g.id)) && !DEMO_USER_IDS.includes(String(g.seller_id)))
+          .filter((g: any) => g && g.id)
           .map(mapRowToGig);
       }
       return [];
@@ -372,48 +382,35 @@ export const backend = {
     const inputEmail = creds.email?.trim();
     const password = creds.password || '';
 
-    // Special admin shortcut for OCTOPUS INC
-    if (inputUser?.toUpperCase() === 'OCTOPUS INC') {
-      // Find admin profile in Supabase
-      const { data: prof } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('role', 'admin')
-        .limit(1)
-        .maybeSingle();
+    if (!password) {
+      throw new Error('Missing password credentials');
+    }
 
-      if (prof) {
-        return mapProfileToUser(prof);
+    // Special admin authentication for OCTOPUS INC - requires valid PIN/password verification
+    if (inputUser?.toUpperCase() === 'OCTOPUS INC') {
+      try {
+        const pinRes = await fetch(`${getApiBase()}/api/auth/verify-pin`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            identifier: 'OCTOPUS INC',
+            pin: password,
+          }),
+        });
+        if (pinRes.ok) {
+          const pinData = await pinRes.json();
+          if (pinData.success && pinData.user) {
+            if (typeof window !== 'undefined') {
+              if (pinData.token) localStorage.setItem('repara_session_token', pinData.token);
+              if (pinData.adminToken) localStorage.setItem('repara_admin_token', pinData.adminToken);
+            }
+            return mapProfileToUser(pinData.user);
+          }
+        }
+      } catch (err) {
+        console.warn('Admin PIN verification warning:', err);
       }
-      return {
-        role: 'admin',
-        id: '2fba3f19-0fca-4018-90e9-a51fca179bfc',
-        username: 'OCTOPUS INC',
-        email: 'octopus@repara.app',
-        phone: '',
-        companyName: 'OCTOPUS INC',
-        companyPhone: '',
-        hqLocation: 'Douala, Cameroon',
-        registrationNumber: 'RC/DLA/2026/B/001',
-        documentUrl: '',
-        websiteUrl: 'https://repara.app',
-        password: '',
-        isVerified: true,
-        verificationLabel: 'verified',
-        profilePic:
-          'https://ui-avatars.com/api/?name=Admin&background=5C3A24&color=FAF3E7',
-        bio: 'Platform administration and safety compliance.',
-        skills: [],
-        idImages: { front: '', back: '' },
-        selfieVideo: '',
-        isSuspended: false,
-        suspensionReason: '',
-        createdAt: new Date().toISOString(),
-        preferredLanguage: 'en',
-        teamMembers: [],
-        buyerData: { orders: [] },
-        sellerData: { gigs: [], ratings: [] },
-      };
+      return null;
     }
 
     let targetEmail = inputEmail;
@@ -447,7 +444,7 @@ export const backend = {
       });
 
     if (authError || !authData.user) {
-      // 1. Check server-side verified PIN store (handles PIN resets and user PINs)
+      // Check server-side verified PIN store with scrypt password hash verification
       try {
         const pinRes = await fetch(`${getApiBase()}/api/auth/verify-pin`, {
           method: 'POST',
@@ -460,6 +457,10 @@ export const backend = {
         if (pinRes.ok) {
           const pinData = await pinRes.json();
           if (pinData.success && pinData.user) {
+            if (typeof window !== 'undefined') {
+              if (pinData.token) localStorage.setItem('repara_session_token', pinData.token);
+              if (pinData.adminToken) localStorage.setItem('repara_admin_token', pinData.adminToken);
+            }
             return mapProfileToUser(pinData.user);
           }
         }
@@ -467,16 +468,6 @@ export const backend = {
         console.warn('PIN fallback verification notice:', err);
       }
 
-      // 2. Check if user exists in profiles directly (for pre-existing seed users)
-      const { data: directProf } = await supabase
-        .from('profiles')
-        .select('*')
-        .ilike('username', inputUser || '')
-        .maybeSingle();
-
-      if (directProf) {
-        return mapProfileToUser(directProf);
-      }
       return null;
     }
 
@@ -755,17 +746,17 @@ export const backend = {
     userId: string,
     data: Partial<User>
   ): Promise<User> => {
-    // 1. Password/PIN change if provided
+    // 1. Password/PIN change if provided (also safely synced to Supabase Auth if session active)
     if (data.password && data.password.trim().length >= 4) {
       try {
-        const { error: pwdError } = await supabase.auth.updateUser({
-          password: data.password.trim(),
-        });
-        if (pwdError) {
-          console.warn('Supabase password update note (saved to server store):', pwdError);
+        const sessionRes = await supabase.auth.getSession();
+        if (sessionRes.data?.session?.user) {
+          await supabase.auth.updateUser({
+            password: data.password.trim(),
+          }).catch(() => {});
         }
-      } catch (err: any) {
-        console.warn('Password change auth note:', err);
+      } catch {
+        // Non-fatal, server store will persist password/PIN
       }
     }
 
@@ -796,7 +787,30 @@ export const backend = {
       updates.is_suspended = data.isSuspended;
     updates.updated_at = new Date().toISOString();
 
-    // 3. Sync username_index and auth metadata if username or company name changed
+    let updatedProfileRow: any = null;
+
+    // 2. Authoritative Server-side persistence endpoint
+    // Handles password hashing, data sanitization, server-side persistence, and Supabase service-level sync
+    try {
+      const res = await fetch(`${getApiBase()}/api/profile/update`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+        },
+        body: JSON.stringify({ userId, data: { ...data, ...updates } }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.user) {
+          updatedProfileRow = json.user;
+        }
+      }
+    } catch (e) {
+      console.warn('Server profile update notice:', e);
+    }
+
+    // 3. Sync Supabase Auth & index if active session exists or credentials changed
     const effectiveUsername = data.username ? data.username.trim() : (data.companyName ? data.companyName.trim() : null);
     if (effectiveUsername) {
       const uLower = effectiveUsername.toLowerCase();
@@ -806,58 +820,47 @@ export const backend = {
           email: data.email || undefined,
           uid: userId,
         });
-      } catch (e) {
-        console.warn('username_index upsert notice:', e);
-      }
-
-      try {
-        await supabase.auth.updateUser({
-          data: {
-            username: effectiveUsername,
-            companyName: data.companyName || undefined,
-            phone: data.phone || data.companyPhone || undefined,
-          },
-        });
-      } catch (e) {
-        // Non-fatal if session is not active or token expired
+      } catch {
+        // Non-fatal
       }
     }
 
-    let updatedProfileRow: any = null;
-
-    // 4. Primary client-side Supabase update
+    // 4. Client-side Supabase sync (only attempted if caller holds an active Supabase Auth session)
     try {
-      const { data: updated, error } = await supabase
-        .from('profiles')
-        .update(updates)
-        .eq('id', userId)
-        .select()
-        .maybeSingle();
+      const sessionRes = await supabase.auth.getSession();
+      const sessionUser = sessionRes.data?.session?.user;
+      if (sessionUser && sessionUser.id === userId) {
+        if (effectiveUsername || data.password) {
+          const authPayload: any = {};
+          if (data.password && data.password.trim().length >= 4) {
+            authPayload.password = data.password.trim();
+          }
+          if (effectiveUsername) {
+            authPayload.data = {
+              username: effectiveUsername,
+              companyName: data.companyName || undefined,
+              phone: data.phone || data.companyPhone || undefined,
+            };
+          }
+          await supabase.auth.updateUser(authPayload).catch(() => {});
+        }
 
-      if (!error && updated) {
-        updatedProfileRow = updated;
-      } else if (error) {
-        console.warn('Supabase client profile update warning:', error);
-      }
-    } catch (e) {
-      console.warn('Supabase profile update exception:', e);
-    }
+        // Only perform direct table update if server hasn't already returned the updated profile
+        if (!updatedProfileRow) {
+          const { data: updated, error } = await supabase
+            .from('profiles')
+            .update(updates)
+            .eq('id', userId)
+            .select()
+            .maybeSingle();
 
-    // 5. Server-side persistence fallback endpoint
-    try {
-      const res = await fetch(`${getApiBase()}/api/profile/update`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, data: { ...data, ...updates } }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success && json.user) {
-          updatedProfileRow = { ...(updatedProfileRow || {}), ...json.user };
+          if (!error && updated) {
+            updatedProfileRow = updated;
+          }
         }
       }
-    } catch (e) {
-      console.warn('Server profile update route notice:', e);
+    } catch {
+      // Non-fatal client auth sync
     }
 
     if (updatedProfileRow) {
@@ -968,37 +971,18 @@ export const backend = {
       }
     }
 
-    // 2. Direct Supabase update attempt
-    try {
-      const updateData: Record<string, any> = {
-        is_verified: isVerified,
-        verification_label: status,
-        updated_at: new Date().toISOString(),
-      };
-      // Biometric privacy: facial scan video is deleted on database once verification is accepted!
-      if (isVerified) {
-        updateData.selfie_video = null;
-      }
-      await supabase
-        .from('profiles')
-        .update(updateData)
-        .eq('id', userId);
-    } catch (e) {
-      console.warn('Direct verifyUser in Supabase error:', e);
-    }
-
-    // 3. Call server API to log, notify, and persist verification override
+    // 2. Call server API to log, notify, and persist verification override (primary authoritative path)
     try {
       await fetch(`${getApiBase()}/api/admin/verify-user`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ userId, status }),
       });
     } catch (e) {
-      console.warn('Admin verify endpoint error:', e);
+      console.warn('Admin verify endpoint notice:', e);
     }
 
-    // 4. Broadcast local event for instant reactive update in active windows/sessions
+    // 3. Broadcast local event for instant reactive update in active windows/sessions
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('repara_verification_changed', {
@@ -1010,47 +994,25 @@ export const backend = {
 
   suspendUser: async (userId: string, reason: string): Promise<void> => {
     try {
-      await supabase
-        .from('profiles')
-        .update({
-          is_suspended: true,
-        })
-        .eq('id', userId);
-    } catch (e) {
-      console.warn('Supabase suspendUser error:', e);
-    }
-
-    try {
       await fetch(`${getApiBase()}/api/admin/suspend-user`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ userId, isSuspended: true, reason }),
       });
     } catch (e) {
-      console.warn('Admin suspend API error:', e);
+      console.warn('Admin suspend API notice:', e);
     }
   },
 
   unsuspendUser: async (userId: string): Promise<void> => {
     try {
-      await supabase
-        .from('profiles')
-        .update({
-          is_suspended: false,
-        })
-        .eq('id', userId);
-    } catch (e) {
-      console.warn('Supabase unsuspendUser error:', e);
-    }
-
-    try {
       await fetch(`${getApiBase()}/api/admin/suspend-user`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ userId, isSuspended: false, reason: '' }),
       });
     } catch (e) {
-      console.warn('Admin unsuspend API error:', e);
+      console.warn('Admin unsuspend API notice:', e);
     }
   },
 
@@ -1065,7 +1027,7 @@ export const backend = {
     try {
       await fetch(`${getApiBase()}/api/admin/delete-user`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ userId }),
       });
     } catch (e) {
@@ -1161,7 +1123,9 @@ export const backend = {
 
   getAllGigsAdmin: async (): Promise<ServiceGig[]> => {
     try {
-      const res = await fetch(`${getApiBase()}/api/admin/all-gigs`);
+      const res = await fetch(`${getApiBase()}/api/admin/all-gigs`, {
+        headers: getAuthHeaders(),
+      });
       if (res.ok) {
         const json = await res.json();
         if (json.gigs && Array.isArray(json.gigs)) {
@@ -1211,7 +1175,7 @@ export const backend = {
     try {
       await fetch(`${getApiBase()}/api/gigs/save`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(),
         body: JSON.stringify({ gigId, updates }),
       });
     } catch (e) {
@@ -1240,8 +1204,34 @@ export const backend = {
     sellerId: string,
     gigId: string,
     expectedDeliveryTime: string,
-    initialStatus: OrderStatus = 'ongoing'
+    initialStatus: OrderStatus = 'ongoing',
+    packageTier: string = 'basic',
+    requestedPrice?: number
   ): Promise<Order> => {
+    // 1. Submit through server with authoritative price verification
+    try {
+      const res = await fetch(`${getApiBase()}/api/orders/create`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          buyerId,
+          sellerId,
+          gigId,
+          packageTier,
+          requestedPrice,
+          expectedDeliveryTime,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.order) {
+          return json.order;
+        }
+      }
+    } catch (err) {
+      console.warn('Server price-verified order creation warning:', err);
+    }
+
     const orderId = `o_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const newOrder: Order = {
       id: orderId,
@@ -1262,8 +1252,8 @@ export const backend = {
       status: initialStatus,
       is_buyer_confirmed: false,
       expected_delivery_time: expectedDeliveryTime,
-      price: 5000,
-      package_tier: 'basic',
+      price: requestedPrice || 5000,
+      package_tier: packageTier,
       package_name_en: 'Standard Service',
       package_name_fr: 'Service Standard',
       delivery_days: 3,
