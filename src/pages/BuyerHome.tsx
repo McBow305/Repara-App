@@ -14,6 +14,7 @@ import { ProfileModal } from '../components/ProfileModal';
 import { getLocalizedGig } from '../services/gigTranslator';
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
 import { useNavigate } from 'react-router-dom';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
 export const BuyerHome = () => {
   const { user } = useAuth();
@@ -47,13 +48,22 @@ export const BuyerHome = () => {
   const [animatingGig, setAnimatingGig] = useState<ServiceGig | null>(null);
   const [animationTarget, setAnimationTarget] = useState({ x: 0, y: 0, w: 0, h: 0 });
 
+  const [hireError, setHireError] = useState('');
+  const hireSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 1200 });
+
+  const usersById = useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
+
+  const getSellerInfo = (sellerId: string, joinedSeller?: ServiceGig['seller']) => {
+    if (user && user.id === sellerId) return user;
+    return joinedSeller || usersById.get(sellerId);
+  };
+
   useEffect(() => {
     const fetchMarketplace = async () => {
       const g = await backend.getGigs();
       const u = await backend.getUsers();
       if(user) {
         const o = await backend.getOrdersByUser(user.id);
-        // Only show buyer's side for this view
         setOrders(o.filter(x => x.buyerId === user.id).reverse());
       }
       setGigs(g);
@@ -63,14 +73,13 @@ export const BuyerHome = () => {
     fetchMarketplace();
 
     const interval = setInterval(async () => {
-      // 1. Refresh users periodically so newly approved Golden Ticks show up immediately on cards!
       try {
         const freshUsers = await backend.getUsers();
         setUsers(prev => {
           if (JSON.stringify(prev) !== JSON.stringify(freshUsers)) return freshUsers;
           return prev;
         });
-      } catch (e) {
+      } catch {
         // ignore
       }
 
@@ -85,13 +94,13 @@ export const BuyerHome = () => {
           return prev;
         });
       }
-    }, 2500);
+    }, 20000);
 
     const onProfileChanged = async () => {
       try {
         const u = await backend.getUsers();
         setUsers(u);
-      } catch (e) {
+      } catch {
         // ignore
       }
     };
@@ -100,7 +109,7 @@ export const BuyerHome = () => {
       try {
         const g = await backend.getGigs();
         setGigs(g);
-      } catch (e) {
+      } catch {
         // ignore
       }
     };
@@ -136,16 +145,24 @@ export const BuyerHome = () => {
       setAuthConfirmOpen(true);
       return;
     }
+    setHireError('');
+    hireSpam.resetTimer();
     setHireConfirmGig(gig);
   };
   
-  const executeHireService = async () => {
+  const executeHireService = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     const gig = hireConfirmGig;
     if(!gig || !user) return;
+
+    const spamCheck = hireSpam.validateBeforeSubmit([gig.title_en], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setHireError(spamCheck.reason);
+      return;
+    }
     
     setHireConfirmGig(null);
     
-    // Start animation
     const ordersEl = document.getElementById('my-orders-table');
     if (ordersEl) {
         const rect = ordersEl.getBoundingClientRect();
@@ -157,39 +174,43 @@ export const BuyerHome = () => {
     setAnimatingGig(gig);
     setSelectedSellerId(null);
     
-    // Delay actual order creation until animation ends
     setTimeout(async () => {
-      // Create new order as 'pending' for handshake
-      const expectedDelivery = new Date();
-      expectedDelivery.setDate(expectedDelivery.getDate() + 2);
-      
-      const newOrder = await backend.createOrder(user.id, gig.sellerId, gig.id, expectedDelivery.toISOString(), 'pending');
-      
-      // Send notification to seller
-      const buyerName = user.username || user.companyName;
-      const buyerContact = user.phone || user.email || 'No contact provided';
-      
-      await backend.triggerNotification(
-        gig.sellerId,
-        'hire_request',
-        `New Hire Request: ${buyerName} wants to hire your service "${gig.title_en}".`,
-        `Nouvelle demande: ${buyerName} souhaite vous engager pour "${gig.title_fr}".`,
-        { 
-          orderId: newOrder.id, 
-          gigId: gig.id, 
-          buyerId: user.id,
-          buyerName: buyerName 
-        }
-      );
-      
-      setOrders(prev => [newOrder, ...prev]);
-      setAnimatingGig(null);
+      try {
+        const expectedDelivery = new Date();
+        expectedDelivery.setDate(expectedDelivery.getDate() + 2);
+        
+        const newOrder = await backend.createOrder(
+          user.id,
+          gig.sellerId,
+          gig.id,
+          expectedDelivery.toISOString(),
+          'pending',
+          'basic',
+          gig.price,
+          spamCheck.spamMeta
+        );
+        
+        const buyerName = user.username || user.companyName;
+        
+        await backend.triggerNotification(
+          gig.sellerId,
+          'hire_request',
+          `New Hire Request: ${buyerName} wants to hire your service "${gig.title_en}".`,
+          `Nouvelle demande: ${buyerName} souhaite vous engager pour "${gig.title_fr}".`,
+          { 
+            orderId: newOrder.id, 
+            gigId: gig.id, 
+            buyerId: user.id,
+            buyerName: buyerName 
+          },
+          spamCheck.spamMeta
+        );
+        
+        setOrders(prev => [newOrder, ...prev]);
+      } finally {
+        setAnimatingGig(null);
+      }
     }, 1200);
-  };
-
-  const getSellerInfo = (sellerId: string) => {
-    if (user && user.id === sellerId) return user;
-    return users.find(u => u.id === sellerId);
   };
 
   const toggleCategory = (cat: string) => {
@@ -205,7 +226,7 @@ export const BuyerHome = () => {
 
   const filteredAndSortedGigs = useMemo(() => {
     return gigs.filter(gig => {
-      const seller = getSellerInfo(gig.sellerId);
+      const seller = getSellerInfo(gig.sellerId, gig.seller);
       if (verifiedOnly && !seller?.isVerified) return false;
 
       if (selectedCategories.length > 0) {
@@ -249,16 +270,15 @@ export const BuyerHome = () => {
 
       return true;
     }).sort((a, b) => {
-      // Prioritize verified
-      const sellerA = getSellerInfo(a.sellerId);
-      const sellerB = getSellerInfo(b.sellerId);
+      const sellerA = getSellerInfo(a.sellerId, a.seller);
+      const sellerB = getSellerInfo(b.sellerId, b.seller);
       const isVerifiedA = Boolean(sellerA?.isVerified || sellerA?.verificationLabel === 'verified');
       const isVerifiedB = Boolean(sellerB?.isVerified || sellerB?.verificationLabel === 'verified');
       if (isVerifiedA && !isVerifiedB) return -1;
       if (!isVerifiedA && isVerifiedB) return 1;
-      return 0; // maintain original order if both are same
+      return 0;
     });
-  }, [gigs, users, verifiedOnly, selectedCategories, selectedRegion, searchQuery, searchCategory]);
+  }, [gigs, usersById, user, verifiedOnly, selectedCategories, selectedRegion, searchQuery, searchCategory]);
 
 
   return (
@@ -500,7 +520,7 @@ export const BuyerHome = () => {
           ) : (
           <AnimatePresence>
           {filteredAndSortedGigs.map(gig => {
-            const seller = getSellerInfo(gig.sellerId);
+            const seller = getSellerInfo(gig.sellerId, gig.seller);
             const localized = getLocalizedGig(gig, locale);
             return (
               <motion.div 
@@ -739,7 +759,8 @@ export const BuyerHome = () => {
 
       {hireConfirmGig && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex justify-center items-center p-4">
-          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl relative border-2 border-coffee/10">
+          <form onSubmit={executeHireService} className="bg-white rounded-2xl p-6 max-w-md w-full shadow-2xl relative border-2 border-coffee/10">
+            <HoneypotField value={hireSpam.honeypot} onChange={hireSpam.setHoneypot} fieldName="hire_confirm_hp" />
             <h2 className="text-xl font-bold font-display text-coffee mb-2">
               {locale === 'en' ? 'Confirm Service Request' : 'Confirmer la Demande de Service'}
             </h2>
@@ -761,21 +782,26 @@ export const BuyerHome = () => {
               </p>
             </div>
 
+            {hireError && (
+              <p className="text-xs font-bold text-red-600 mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{hireError}</p>
+            )}
+
             <div className="flex gap-4">
               <button 
+                type="button"
                 onClick={() => setHireConfirmGig(null)}
                 className="flex-1 py-2.5 bg-coffee/5 hover:bg-coffee/10 text-coffee font-bold rounded-xl transition-colors text-sm"
               >
                 {locale === 'en' ? 'Cancel' : 'Annuler'}
               </button>
               <button 
-                onClick={executeHireService}
+                type="submit"
                 className="flex-1 py-2.5 bg-gold hover:bg-yellow-400 text-coffee-dark font-bold rounded-xl transition-colors text-sm shadow-[0_0_12px_rgba(255,215,0,0.3)]"
               >
                 {locale === 'en' ? 'Confirm & Send' : 'Confirmer & Envoyer'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 

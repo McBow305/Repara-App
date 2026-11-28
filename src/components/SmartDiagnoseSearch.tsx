@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Search, Sparkles, Clock, X, Trash2, ArrowUpRight } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { useSpamGuard, HoneypotField, hasSuspiciousSpamContent } from '../utils/spamProtection';
 
 const RECENT_SEARCHES_KEY = 'repara_recent_searches';
 const MAX_RECENT_SEARCHES = 5;
@@ -68,6 +69,7 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
   const [loading, setLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const spam = useSpamGuard({ minDwellMs: 200, cooldownMs: 400, maxUrls: 1 });
 
   // Load recent searches on initial mount
   useEffect(() => {
@@ -91,15 +93,17 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
         return;
       }
       if (query.trim().length < 3) return;
+      if (spam.honeypot.trim().length > 0 || hasSuspiciousSpamContent([query], 1)) return;
 
       setLoading(true);
       try {
         const response = await fetch('/api/smart-diagnose', {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ query: query.trim(), locale }),
+          body: JSON.stringify({ query: query.trim(), locale, _spam: spam.getSpamPayload() }),
         });
 
         if (!response.ok) {
@@ -167,6 +171,7 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
 
   return (
     <div ref={wrapperRef} className="relative w-full z-50">
+      <HoneypotField value={spam.honeypot} onChange={spam.setHoneypot} fieldName="diag_hp" />
       <div className="relative flex items-center">
         <input
           type="text"

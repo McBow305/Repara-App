@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { Shield, FileText, Cookie, AlertCircle, ArrowLeft, CheckCircle2, Building, Scale, Lock } from 'lucide-react';
 import { motion } from 'motion/react';
+import { usePageSeo } from '../utils/seo';
 
 type LegalTab = 'terms' | 'privacy' | 'cookies' | 'refund' | 'company';
 
@@ -13,6 +14,36 @@ export const LegalPage = () => {
 
   const tabParam = (searchParams.get('tab') as LegalTab) || 'terms';
   const [activeTab, setActiveTab] = useState<LegalTab>(tabParam);
+
+  const seoMap: Record<LegalTab, { title: string; description: string }> = {
+    terms: {
+      title: 'Terms & Conditions — Repara Cameroon Marketplace',
+      description: 'Read Repara platform terms governing direct peer-to-peer services, artisan listings, and user responsibilities across Cameroon.',
+    },
+    privacy: {
+      title: 'Privacy Policy & KYC Protection — Repara',
+      description: 'Learn how Repara protects your profile, contact info, and biometric verification records with strict privacy controls.',
+    },
+    cookies: {
+      title: 'Cookie & Session Policy — Repara Marketplace',
+      description: 'Understand how Repara uses essential authentication cookies and language preferences without third-party ad tracking.',
+    },
+    refund: {
+      title: 'P2P Refund & Dispute Policy — Repara',
+      description: 'Review how peer-to-peer agreements, direct payments, and service resolution disputes work on Repara Cameroon.',
+    },
+    company: {
+      title: 'Company Details & Legal Notice — OCTOPUS INC',
+      description: 'Official corporate registration details, compliance disclosures, and contact channels for OCTOPUS INC and Repara App.',
+    },
+  };
+
+  usePageSeo({
+    title: seoMap[activeTab].title,
+    description: seoMap[activeTab].description,
+    canonicalPath: `/legal?tab=${activeTab}`,
+    locale,
+  });
 
   useEffect(() => {
     if (searchParams.get('tab')) {

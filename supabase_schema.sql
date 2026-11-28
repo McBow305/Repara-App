@@ -288,7 +288,7 @@ CREATE INDEX IF NOT EXISTS idx_notifications_is_read ON public.notifications(is_
 CREATE INDEX IF NOT EXISTS idx_reviews_reviewee_id ON public.reviews(reviewee_id);
 CREATE INDEX IF NOT EXISTS idx_shared_folders_business_id ON public.shared_folders(business_id);
 
--- 6. ROW LEVEL SECURITY (RLS) POLICIES
+-- 6. ROW LEVEL SECURITY (RLS) POLICIES (Hardened)
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.username_index ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gigs ENABLE ROW LEVEL SECURITY;
@@ -307,12 +307,12 @@ CREATE POLICY "Public profiles are readable by everyone"
 DROP POLICY IF EXISTS "Users can insert their own profile" ON public.profiles;
 CREATE POLICY "Users can insert their own profile" 
     ON public.profiles FOR INSERT 
-    WITH CHECK (auth.uid() = id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    WITH CHECK (auth.uid() = id OR auth.role() = 'service_role');
 
 DROP POLICY IF EXISTS "Users can update their own profile" ON public.profiles;
 CREATE POLICY "Users can update their own profile" 
     ON public.profiles FOR UPDATE 
-    USING (auth.uid() = id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    USING (auth.uid() = id OR auth.role() = 'service_role');
 
 -- Username index policies
 DROP POLICY IF EXISTS "Public can view username index" ON public.username_index;
@@ -323,7 +323,7 @@ CREATE POLICY "Public can view username index"
 DROP POLICY IF EXISTS "Allow username insertion" ON public.username_index;
 CREATE POLICY "Allow username insertion" 
     ON public.username_index FOR ALL 
-    USING (true);
+    USING (auth.uid()::text = uid OR auth.role() = 'service_role');
 
 -- Gigs policies
 DROP POLICY IF EXISTS "Public gigs are viewable by all" ON public.gigs;
@@ -334,29 +334,29 @@ CREATE POLICY "Public gigs are viewable by all"
 DROP POLICY IF EXISTS "Sellers can manage their own gigs" ON public.gigs;
 CREATE POLICY "Sellers can manage their own gigs" 
     ON public.gigs FOR ALL 
-    USING (auth.uid() = seller_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    USING (auth.uid() = seller_id OR auth.role() = 'service_role');
 
 -- Orders policies
 DROP POLICY IF EXISTS "Users can view their own orders" ON public.orders;
 CREATE POLICY "Users can view their own orders" 
     ON public.orders FOR SELECT 
-    USING (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    USING (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role');
 
 DROP POLICY IF EXISTS "Users can create and update orders" ON public.orders;
 CREATE POLICY "Users can create and update orders" 
     ON public.orders FOR ALL 
-    USING (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    USING (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role');
 
 -- Messages policies
 DROP POLICY IF EXISTS "Users can view their own messages" ON public.messages;
 CREATE POLICY "Users can view their own messages" 
     ON public.messages FOR SELECT 
-    USING (auth.uid() = sender_id OR auth.uid() = receiver_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    USING (auth.uid() = sender_id OR auth.uid() = receiver_id OR auth.role() = 'service_role');
 
 DROP POLICY IF EXISTS "Users can send messages" ON public.messages;
 CREATE POLICY "Users can send messages" 
     ON public.messages FOR INSERT 
-    WITH CHECK (auth.uid() = sender_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    WITH CHECK (auth.uid() = sender_id OR auth.role() = 'service_role');
 
 -- Reviews policies
 DROP POLICY IF EXISTS "Reviews are publicly viewable" ON public.reviews;
@@ -367,40 +367,39 @@ CREATE POLICY "Reviews are publicly viewable"
 DROP POLICY IF EXISTS "Reviewers can write reviews" ON public.reviews;
 CREATE POLICY "Reviewers can write reviews" 
     ON public.reviews FOR INSERT 
-    WITH CHECK (auth.uid() = reviewer_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    WITH CHECK (auth.uid() = reviewer_id OR auth.role() = 'service_role');
 
 -- Notifications policies
 DROP POLICY IF EXISTS "Users view their own notifications" ON public.notifications;
 CREATE POLICY "Users view their own notifications" 
     ON public.notifications FOR ALL 
-    USING (auth.uid() = user_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    USING (auth.uid() = user_id OR auth.role() = 'service_role');
 
 -- Shared folders policies
 DROP POLICY IF EXISTS "Business manages own shared folders" ON public.shared_folders;
 CREATE POLICY "Business manages own shared folders" 
     ON public.shared_folders FOR ALL 
-    USING (auth.uid() = business_id OR auth.role() = 'service_role' OR auth.role() = 'anon');
+    USING (auth.uid() = business_id OR auth.role() = 'service_role');
 
 -- 7. TABLE PERMISSIONS & ROLE GRANTS
--- Essential for Supabase: grants required table privileges to authenticated and anon roles
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 
-GRANT ALL ON ALL TABLES IN SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
-GRANT ALL ON ALL ROUTINES IN SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.profiles TO anon, authenticated;
+GRANT SELECT ON TABLE public.username_index TO anon, authenticated;
+GRANT SELECT ON TABLE public.gigs TO anon, authenticated;
+GRANT SELECT ON TABLE public.reviews TO anon, authenticated;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.profiles TO anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.username_index TO anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.gigs TO anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.orders TO anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.messages TO anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.reviews TO anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.notifications TO anon, authenticated, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.shared_folders TO anon, authenticated, service_role;
-
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON ROUTINES TO anon, authenticated, service_role;
+GRANT INSERT, UPDATE ON TABLE public.profiles TO authenticated, service_role;
+GRANT INSERT, UPDATE ON TABLE public.username_index TO authenticated, service_role;
+GRANT INSERT, UPDATE, DELETE ON TABLE public.gigs TO authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.orders TO authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.messages TO authenticated, service_role;
+GRANT INSERT ON TABLE public.reviews TO authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.notifications TO authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.shared_folders TO authenticated, service_role;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
+GRANT ALL ON ALL ROUTINES IN SCHEMA public TO authenticated, service_role;
 
 -- 8. AUTOMATIC AUTH USER TRIGGER
 -- Safe trigger that handles all cases and never aborts auth creation

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Star, Check } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
 export const RatingModal = ({ onClose, onSubmit }: { onClose: () => void, onSubmit: (rating: number, review: string) => void }) => {
   const { locale } = useLanguage();
@@ -9,10 +10,18 @@ export const RatingModal = ({ onClose, onSubmit }: { onClose: () => void, onSubm
   const [review, setReview] = useState('');
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const [error, setError] = useState('');
+  const spam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if(rating === 0) return;
+    const spamCheck = spam.validateBeforeSubmit([review], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setError(spamCheck.reason);
+      return;
+    }
+    setError('');
     setLoading(true);
     setTimeout(() => {
       setLoading(false);
@@ -33,6 +42,7 @@ export const RatingModal = ({ onClose, onSubmit }: { onClose: () => void, onSubm
         </button>
         
         <form onSubmit={handleSubmit} className="p-8 flex flex-col items-center mt-4">
+          <HoneypotField value={spam.honeypot} onChange={spam.setHoneypot} fieldName="rating_hp" />
           <h2 className="text-2xl font-display font-bold text-coffee mb-2">
             {locale === 'en' ? 'Rate your experience' : 'Évaluez votre expérience'}
           </h2>
@@ -62,8 +72,12 @@ export const RatingModal = ({ onClose, onSubmit }: { onClose: () => void, onSubm
             value={review}
             onChange={(e) => setReview(e.target.value)}
             placeholder={locale === 'en' ? 'Write a brief review (optional)...' : 'Laissez un bref avis (optionnel)...'}
-            className="w-full bg-white border border-coffee/20 rounded-xl px-4 py-3 text-sm focus:outline-none focus:animate-border-glow transition-shadow text-coffee resize-none mb-6 h-24"
+            className="w-full bg-white border border-coffee/20 rounded-xl px-4 py-3 text-sm focus:outline-none focus:animate-border-glow transition-shadow text-coffee resize-none mb-4 h-24"
           />
+
+          {error && (
+            <p className="text-xs font-bold text-red-600 mb-3 text-center">{error}</p>
+          )}
           
           <button 
             type="submit"

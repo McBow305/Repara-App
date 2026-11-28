@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { X, Send, Bot, User } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
 export const AiChat = ({ onClose }: { onClose: () => void }) => {
   const { locale } = useLanguage();
@@ -10,6 +11,7 @@ export const AiChat = ({ onClose }: { onClose: () => void }) => {
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const spam = useSpamGuard({ minDwellMs: 250, cooldownMs: 700, maxUrls: 2 });
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -22,8 +24,13 @@ export const AiChat = ({ onClose }: { onClose: () => void }) => {
     if (!input.trim() || isLoading) return;
     
     const userMsg = input.trim();
+    const spamCheck = spam.validateBeforeSubmit([userMsg], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setMessages(prev => [...prev, { role: 'model', text: spamCheck.reason }]);
+      return;
+    }
+
     setInput('');
-    // capture current messages as history before appending new user message
     const currentHistory = [...messages];
     setMessages(prev => [...prev, { role: 'user', text: userMsg }]);
     setIsLoading(true);
@@ -31,12 +38,13 @@ export const AiChat = ({ onClose }: { onClose: () => void }) => {
     try {
       const response = await fetch('/api/chat', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: userMsg, history: currentHistory })
+        body: JSON.stringify({ message: userMsg, history: currentHistory, _spam: spamCheck.spamMeta })
       });
       
       if (!response.ok) {
-        throw new Error('Chat API unavailable or missing API Key.');
+        throw new Error('Chat API unavailable or rate limited.');
       }
 
       const reader = response.body?.getReader();
@@ -123,6 +131,7 @@ export const AiChat = ({ onClose }: { onClose: () => void }) => {
 
       <div className="p-4 bg-cream-alt border-t border-coffee/10">
         <form onSubmit={handleSend} className="relative">
+          <HoneypotField value={spam.honeypot} onChange={spam.setHoneypot} fieldName="chat_hp" />
           <input 
             type="text" 
             value={input}

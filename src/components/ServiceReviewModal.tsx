@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { backend } from '../services/backend';
 import { Review } from '../services/types';
 import { motion, AnimatePresence } from 'motion/react';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
 interface ServiceReviewModalProps {
   providerId: string;
@@ -33,6 +34,7 @@ export const ServiceReviewModal: React.FC<ServiceReviewModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const spam = useSpamGuard({ minDwellMs: 350, cooldownMs: 1200 });
 
   const starLabels: Record<number, { en: string; fr: string }> = {
     1: { en: 'Needs Improvement', fr: 'À améliorer' },
@@ -65,19 +67,28 @@ export const ServiceReviewModal: React.FC<ServiceReviewModalProps> = ({
       return;
     }
 
+    const spamCheck = spam.validateBeforeSubmit([comment], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setError(spamCheck.reason);
+      return;
+    }
+
     setError('');
     setLoading(true);
 
     try {
-      const reviewResult = await backend.submitReview({
-        reviewerId: user.id,
-        revieweeId: providerId,
-        orderId: orderId,
-        rating,
-        comment: comment.trim(),
-        isAnonymous,
-        isVerifiedClient: Boolean(user.isVerified || orderId),
-      });
+      const reviewResult = await backend.submitReview(
+        {
+          reviewerId: user.id,
+          revieweeId: providerId,
+          orderId: orderId,
+          rating,
+          comment: comment.trim(),
+          isAnonymous,
+          isVerifiedClient: Boolean(user.isVerified || orderId),
+        },
+        spamCheck.spamMeta
+      );
 
       setLoading(false);
       setSuccess(true);
@@ -136,6 +147,7 @@ export const ServiceReviewModal: React.FC<ServiceReviewModalProps> = ({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-6">
+          <HoneypotField value={spam.honeypot} onChange={spam.setHoneypot} fieldName="review_hp" />
           {error && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-red-700 text-xs">
               <AlertCircle size={16} className="shrink-0 mt-0.5" />

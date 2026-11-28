@@ -9,6 +9,15 @@ import { ProfileModal } from '../components/ProfileModal';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
 
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
+import { usePageSeo } from '../utils/seo';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
+
+function safeWebsiteHref(url?: string): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return null;
+}
 
 export const BusinessDashboard = () => {
   const { user, logout, updateUserContext } = useAuth();
@@ -30,6 +39,22 @@ export const BusinessDashboard = () => {
   const [inviteRole, setInviteRole] = useState<'Viewer' | 'Editor'>('Viewer');
   const [folderName, setFolderName] = useState('');
   const [quoteDetails, setQuoteDetails] = useState('');
+  const [modalError, setModalError] = useState('');
+
+  const inviteSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
+  const folderSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
+  const quoteSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
+
+  usePageSeo({
+    title: locale === 'en' ? 'Business Portal — Repara Enterprise' : 'Portail Entreprise — Repara Business',
+    description:
+      locale === 'en'
+        ? 'Manage vetted Cameroon maintenance teams, enterprise quotes, and shared specialist directories on Repara Business.'
+        : 'Gérez vos équipes d’entretien, demandes de devis et spécialistes vérifiés sur Repara Entreprise.',
+    canonicalPath: '/business-dashboard',
+    noindex: true,
+    locale: locale as 'en' | 'fr',
+  });
 
   const filterVerifiedSpecialists = (users: User[]) => {
     return users.filter(u => 
@@ -59,10 +84,10 @@ export const BusinessDashboard = () => {
       try {
         const allUsers = await backend.getUsers();
         setSpecialists(filterVerifiedSpecialists(allUsers));
-      } catch (e) {
+      } catch {
         // ignore
       }
-    }, 3000);
+    }, 20000);
 
     const onVerifChanged = async () => {
       const allUsers = await backend.getUsers();
@@ -79,24 +104,40 @@ export const BusinessDashboard = () => {
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if(!user) return;
+    setModalError('');
+    const spamCheck = inviteSpam.validateBeforeSubmit([inviteEmail], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setModalError(spamCheck.reason);
+      return;
+    }
     try {
-      const u = await backend.inviteTeamMember(user.id, inviteEmail, inviteRole);
+      const u = await backend.inviteTeamMember(user.id, inviteEmail, inviteRole, spamCheck.spamMeta);
       updateUserContext(u);
       setInviteModalOpen(false);
       setInviteEmail('');
       setInviteRole('Viewer');
-    } catch(e) {}
+    } catch(err: any) {
+      setModalError(err?.message || 'Invite failed');
+    }
   };
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
     if(!user) return;
+    setModalError('');
+    const spamCheck = folderSpam.validateBeforeSubmit([folderName], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setModalError(spamCheck.reason);
+      return;
+    }
     try {
-      const f = await backend.createSharedFolder(user.id, folderName);
+      const f = await backend.createSharedFolder(user.id, folderName, spamCheck.spamMeta);
       setFolders([...folders, f]);
       setFolderModalOpen(false);
       setFolderName('');
-    } catch(e) {}
+    } catch(err: any) {
+      setModalError(err?.message || 'Folder creation failed');
+    }
   };
 
   const [quoteSuccess, setQuoteSuccess] = useState(false);
@@ -104,17 +145,28 @@ export const BusinessDashboard = () => {
   const handleRequestQuote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    // Send a notification to Admin
-    await backend.triggerNotification(
-      'octopus_admin', 
-      'system', 
-      `${user.companyName} requested a quote: ${quoteDetails}`, 
-      `${user.companyName} a demandé un devis : ${quoteDetails}`
-    );
-    setQuoteSuccess(true);
-    setTimeout(() => setQuoteSuccess(false), 3000);
-    setQuoteModalOpen(false);
-    setQuoteDetails('');
+    setModalError('');
+    const spamCheck = quoteSpam.validateBeforeSubmit([quoteDetails], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setModalError(spamCheck.reason);
+      return;
+    }
+    try {
+      await backend.triggerNotification(
+        'octopus_admin', 
+        'system', 
+        `${user.companyName} requested a quote: ${quoteDetails}`, 
+        `${user.companyName} a demandé un devis : ${quoteDetails}`,
+        undefined,
+        spamCheck.spamMeta
+      );
+      setQuoteSuccess(true);
+      setTimeout(() => setQuoteSuccess(false), 3000);
+      setQuoteModalOpen(false);
+      setQuoteDetails('');
+    } catch (err: any) {
+      setModalError(err?.message || 'Quote request failed');
+    }
   };
 
   if (!user || loading) return <div className="min-h-screen bg-coffee-dark flex items-center justify-center text-cream">Loading Enterprise...</div>;
@@ -202,9 +254,9 @@ export const BusinessDashboard = () => {
                  </div>
                  <h2 className="text-xl font-display font-bold">{user.companyName}</h2>
                  <p className="text-sm text-coffee/60 flex items-center justify-center gap-1 mt-1"><MapPin size={12}/> {user.hqLocation || 'Douala'}</p>
-                 {user.websiteUrl && (
-                    <a href={user.websiteUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-gold hover:text-gold/80 block text-center mt-1 font-medium underline">
-                      {user.websiteUrl.replace(/^https?:\/\//, '')}
+                 {safeWebsiteHref(user.websiteUrl) && (
+                    <a href={safeWebsiteHref(user.websiteUrl)!} target="_blank" rel="noopener noreferrer" className="text-xs text-gold hover:text-gold/80 block text-center mt-1 font-medium underline">
+                      {user.websiteUrl!.replace(/^https?:\/\//, '')}
                     </a>
                  )}
                  
@@ -223,7 +275,7 @@ export const BusinessDashboard = () => {
               <div>
                 <h3 className="text-sm font-bold text-coffee/50 uppercase tracking-wider mb-4 flex items-center justify-between">
                   Team Members
-                  <button onClick={() => setInviteModalOpen(true)} className="text-coffee hover:text-coffee/80 transition-colors"><Plus size={16} /></button>
+                  <button onClick={() => { setModalError(''); inviteSpam.resetTimer(); setInviteModalOpen(true); }} className="text-coffee hover:text-coffee/80 transition-colors"><Plus size={16} /></button>
                 </h3>
                 <div className="space-y-2">
                   <div className="flex items-center gap-3 p-2 rounded-lg hover:bg-coffee/5 cursor-pointer transition-colors group">
@@ -250,7 +302,7 @@ export const BusinessDashboard = () => {
               <div className="mt-8">
                 <h3 className="text-sm font-bold text-coffee/50 uppercase tracking-wider mb-4 flex items-center justify-between">
                   Shared Folders
-                  <button onClick={() => setFolderModalOpen(true)} className="text-coffee hover:text-coffee/80 transition-colors"><Plus size={16} /></button>
+                  <button onClick={() => { setModalError(''); folderSpam.resetTimer(); setFolderModalOpen(true); }} className="text-coffee hover:text-coffee/80 transition-colors"><Plus size={16} /></button>
                 </h3>
                 <div className="space-y-2">
                   {folders.map(f => (
@@ -454,7 +506,7 @@ export const BusinessDashboard = () => {
                 </div>
               </div>
 
-              <button onClick={() => setQuoteModalOpen(true)} className="w-full mt-6 bg-cream-alt border border-coffee/10 text-coffee font-display font-bold py-3 text-sm rounded-xl hover:bg-coffee hover:text-cream transition-all shadow-sm">
+              <button onClick={() => { setModalError(''); quoteSpam.resetTimer(); setQuoteModalOpen(true); }} className="w-full mt-6 bg-cream-alt border border-coffee/10 text-coffee font-display font-bold py-3 text-sm rounded-xl hover:bg-coffee hover:text-cream transition-all shadow-sm">
                 Request a Quote
               </button>
            </div>
@@ -475,6 +527,8 @@ export const BusinessDashboard = () => {
               </button>
             </div>
             <form onSubmit={handleInvite} className="p-6">
+              <HoneypotField value={inviteSpam.honeypot} onChange={inviteSpam.setHoneypot} fieldName="invite_hp" />
+              {modalError && <p className="text-xs font-bold text-red-600 mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{modalError}</p>}
               <div className="mb-4">
                 <label className="block text-sm font-medium text-coffee/80 mb-1">Email Address</label>
                 <input type="email" required value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} className="w-full bg-white border border-coffee/20 rounded-lg px-4 py-2.5 text-coffee focus:outline-none focus:border-coffee" />
@@ -503,6 +557,8 @@ export const BusinessDashboard = () => {
               </button>
             </div>
             <form onSubmit={handleCreateFolder} className="p-6">
+              <HoneypotField value={folderSpam.honeypot} onChange={folderSpam.setHoneypot} fieldName="folder_hp" />
+              {modalError && <p className="text-xs font-bold text-red-600 mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{modalError}</p>}
               <label className="block text-sm font-medium text-coffee/80 mb-1">Folder Name</label>
               <input type="text" required value={folderName} onChange={(e) => setFolderName(e.target.value)} className="w-full bg-white border border-coffee/20 rounded-lg px-4 py-2.5 text-coffee focus:outline-none focus:border-coffee mb-6" />
               <button type="submit" className="w-full bg-coffee text-cream font-medium py-3 rounded-xl hover:bg-espresso transition-colors">Create</button>
@@ -522,6 +578,8 @@ export const BusinessDashboard = () => {
               </button>
             </div>
             <form onSubmit={handleRequestQuote} className="p-6">
+              <HoneypotField value={quoteSpam.honeypot} onChange={quoteSpam.setHoneypot} fieldName="quote_hp" />
+              {modalError && <p className="text-xs font-bold text-red-600 mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{modalError}</p>}
               <label className="block text-sm font-medium text-coffee/80 mb-1">{locale === 'en' ? 'Project Details' : 'Détails du projet'}</label>
               <textarea 
                 required 

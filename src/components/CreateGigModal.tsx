@@ -6,6 +6,7 @@ import { backend } from '../services/backend';
 import { ServiceGig } from '../services/types';
 import { translateTextToLocale, translateCategory, CATEGORY_TRANSLATIONS } from '../services/gigTranslator';
 import { motion, AnimatePresence } from 'motion/react';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
 export const POPULAR_CATEGORIES = [
   { value: 'Plumber', en: 'Plumber', fr: 'Plombier' },
@@ -37,6 +38,7 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
   const [coverImage, setCoverImage] = useState<{ url: string, type: 'image' | 'video' } | null>(null);
   const [fileError, setFileError] = useState('');
   const [aiGenerating, setAiGenerating] = useState(false);
+  const spam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
 
   useEffect(() => {
     if (existingGig) {
@@ -60,8 +62,15 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    setLoading(true);
     setFileError('');
+
+    const spamCheck = spam.validateBeforeSubmit([title, description, category], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setFileError(spamCheck.reason);
+      return;
+    }
+
+    setLoading(true);
     
     try {
       const titleEn = locale === 'en' ? title : translateTextToLocale(title, 'en');
@@ -86,9 +95,9 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
       };
 
       if (existingGig) {
-        await backend.updateGig(existingGig.id, gigData);
+        await backend.updateGig(existingGig.id, gigData, spamCheck.spamMeta);
       } else {
-        await backend.createGig(gigData);
+        await backend.createGig(gigData, spamCheck.spamMeta);
       }
 
       setSuccessToast(
@@ -270,6 +279,7 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
         </div>
         
         <form onSubmit={handleSubmit} className="p-4 sm:p-6 overflow-y-auto flex-1 space-y-4 sm:space-y-5">
+           <HoneypotField value={spam.honeypot} onChange={spam.setHoneypot} fieldName="gig_hp" />
            <div>
              <label className="block text-sm font-bold text-coffee mb-1">
                {locale === 'en' ? 'Gig Title' : 'Titre du service'}

@@ -25,6 +25,7 @@ import { VerificationModal } from './VerificationModal';
 import { GoldenTick, GoldenTickBadge } from './GoldenTick';
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
 import { motion, AnimatePresence } from 'motion/react';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
 const ALL_CAMEROON_LOCATIONS = CAMEROON_REGIONS.flatMap(region => {
   const items: { display: string; search: string; region: string; town: string; isCapital?: boolean; isRegionHeader?: boolean }[] = [];
@@ -98,6 +99,7 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
   const [showVerificationModal, setShowVerificationModal] = useState(false);
   const [showLocationSuggestions, setShowLocationSuggestions] = useState(false);
   const locationContainerRef = useRef<HTMLDivElement>(null);
+  const spam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -209,6 +211,15 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
     e.preventDefault();
     setPassError('');
 
+    const spamCheck = spam.validateBeforeSubmit(
+      [formData.name, formData.bio, formData.hqLocation, ...skills],
+      locale as 'en' | 'fr'
+    );
+    if (!spamCheck.ok) {
+      setPassError(spamCheck.reason);
+      return;
+    }
+
     // Password / PIN validation
     if (passwords.newPass || passwords.confirmPass) {
       if (passwords.newPass.length < 4) {
@@ -253,7 +264,7 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
         updateData.password = passwords.newPass.trim();
       }
 
-      const updatedUser = await backend.updateUserProfile(user.id, updateData);
+      const updatedUser = await backend.updateUserProfile(user.id, updateData, spamCheck.spamMeta);
       
       // Update global context immediately
       updateUserContext(updatedUser);
@@ -343,6 +354,7 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
         {/* Scrollable Form Body */}
         <div className="overflow-y-auto flex-1 px-3 sm:px-6 py-4 sm:py-5">
           <form onSubmit={handleSubmit} className="space-y-6">
+            <HoneypotField value={spam.honeypot} onChange={spam.setHoneypot} fieldName="profile_hp" />
             
             {/* Avatar Section */}
             <div className="bg-white rounded-2xl p-4 border border-coffee/10 shadow-sm flex flex-col sm:flex-row items-center gap-4">

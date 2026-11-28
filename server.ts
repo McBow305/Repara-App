@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -6,7 +7,7 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { Resend } from 'resend';
 import rateLimit from 'express-rate-limit';
-import { createClient as createSupabaseClient } from '@supabase/supabase-js';
+import { createClient as createSupabaseClient, SupabaseClient } from '@supabase/supabase-js';
 
 // ==========================================
 // 1. FILE PATHS & PERSISTENT DATA STORES
@@ -18,10 +19,17 @@ const USER_PROFILES_FILE = path.join(process.cwd(), 'data_user_profiles.json');
 const USER_GIGS_FILE = path.join(process.cwd(), 'data_user_gigs.json');
 const USER_PINS_FILE = path.join(process.cwd(), 'data_user_pins.json');
 const PENDING_RESETS_FILE = path.join(process.cwd(), 'data_pending_resets.json');
+const ORDERS_FILE = path.join(process.cwd(), 'data_orders.json');
+const MESSAGES_FILE = path.join(process.cwd(), 'data_messages.json');
+const REVIEWS_FILE = path.join(process.cwd(), 'data_reviews.json');
+const NOTIFICATIONS_FILE = path.join(process.cwd(), 'data_notifications.json');
+const SHARED_FOLDERS_FILE = path.join(process.cwd(), 'data_shared_folders.json');
 const AUDIT_LOG_FILE = path.join(process.cwd(), 'data_security_audit.log');
 
+const ADMIN_USER_ID = '2fba3f19-0fca-4018-90e9-a51fca179bfc';
+
 // ==========================================
-// 2. SECURITY LOGGING & AUDIT TRAIL (Item 8)
+// 2. SECURITY LOGGING & AUDIT TRAIL
 // ==========================================
 export function logSecurityEvent(
   eventType: string,
@@ -38,16 +46,16 @@ export function logSecurityEvent(
     path: req?.originalUrl || req?.path,
     details,
   };
-  console.warn(`[SECURITY AUDIT] [${eventType}] from ${ip}:`, JSON.stringify(details));
+  console.info(`[SECURITY AUDIT] [${eventType}] from ${ip}:`, JSON.stringify(details));
   try {
     fs.appendFileSync(AUDIT_LOG_FILE, JSON.stringify(entry) + '\n', 'utf-8');
-  } catch (e) {
+  } catch {
     // Non-fatal logging error
   }
 }
 
 // ==========================================
-// 3. CRYPTOGRAPHIC PASSWORD HASHING (Item 5)
+// 3. CRYPTOGRAPHIC PASSWORD HASHING
 // ==========================================
 export function hashSecret(secret: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -58,7 +66,6 @@ export function hashSecret(secret: string): string {
 export function verifySecret(secret: string, storedHash: string): boolean {
   if (!storedHash || !secret) return false;
   if (!storedHash.startsWith('scrypt:')) {
-    // Constant-time check for legacy plaintext comparison
     const secretBuf = Buffer.from(secret);
     const storedBuf = Buffer.from(storedHash);
     if (secretBuf.length !== storedBuf.length) return false;
@@ -72,79 +79,39 @@ export function verifySecret(secret: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(keyBuffer, derivedKey);
 }
 
-function migrateLegacyPins(): void {
+function readJsonFile<T>(filePath: string, fallback: T): T {
   try {
-    if (!fs.existsSync(USER_PINS_FILE)) return;
-    const raw = fs.readFileSync(USER_PINS_FILE, 'utf-8');
-    const pins = JSON.parse(raw);
-    let changed = false;
-    for (const [key, val] of Object.entries(pins)) {
-      if (typeof val === 'string' && !val.startsWith('scrypt:')) {
-        pins[key] = hashSecret(val);
-        changed = true;
-      }
-    }
-    if (changed) {
-      fs.writeFileSync(USER_PINS_FILE, JSON.stringify(pins, null, 2), 'utf-8');
-      console.log('[Security] Migrated legacy plaintext PINs to salted scrypt hashes.');
-    }
-  } catch (e) {
-    console.error('Failed to migrate pins:', e);
-  }
-}
-
-function initDefaultPins(): void {
-  try {
-    const pins = getStoredPins();
-    let changed = false;
-    const adminKey = 'octopus inc';
-    const adminId = '2fba3f19-0fca-4018-90e9-a51fca179bfc';
-    if (!pins[adminKey] || !pins[adminId]) {
-      const hashed = hashSecret('OCTOPUS123');
-      pins[adminKey] = hashed;
-      pins[adminId] = hashed;
-      pins['+237690000000'] = hashed;
-      pins['2376'] = hashed;
-      changed = true;
-    }
-    if (changed) {
-      fs.writeFileSync(USER_PINS_FILE, JSON.stringify(pins, null, 2), 'utf-8');
-      console.log('[Security] Initialized default admin credentials with salted scrypt hash.');
-    }
-  } catch (e) {
-    console.error('Failed to init default pins:', e);
-  }
-}
-
-// Run legacy PIN hash migration & admin PIN init on startup
-migrateLegacyPins();
-initDefaultPins();
-
-function getStoredPins(): Record<string, string> {
-  try {
-    if (fs.existsSync(USER_PINS_FILE)) {
-      return JSON.parse(fs.readFileSync(USER_PINS_FILE, 'utf-8'));
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
     }
   } catch {}
-  return {};
+  return fallback;
+}
+
+function writeJsonFile(filePath: string, data: unknown) {
+  try {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  } catch (e) {
+    console.error(`Failed writing ${path.basename(filePath)}:`, e);
+  }
+}
+
+function getStoredPins(): Record<string, string> {
+  return readJsonFile<Record<string, string>>(USER_PINS_FILE, {});
 }
 
 function saveStoredPin(userId: string, pin: string, extraKeys: (string | undefined | null)[] = []) {
-  try {
-    const pins = getStoredPins();
-    const hashed = hashSecret(pin);
-    pins[userId] = hashed;
-    for (const k of extraKeys) {
-      if (k && typeof k === 'string' && k.trim()) {
-        pins[k.trim().toLowerCase()] = hashed;
-        const digits = k.replace(/\D/g, '');
-        if (digits) pins[digits] = hashed;
-      }
+  const pins = getStoredPins();
+  const hashed = hashSecret(pin);
+  pins[userId] = hashed;
+  for (const k of extraKeys) {
+    if (k && typeof k === 'string' && k.trim()) {
+      pins[k.trim().toLowerCase()] = hashed;
+      const digits = k.replace(/\D/g, '');
+      if (digits && digits.length >= 6) pins[digits] = hashed;
     }
-    fs.writeFileSync(USER_PINS_FILE, JSON.stringify(pins, null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to save user pin:', e);
   }
+  writeJsonFile(USER_PINS_FILE, pins);
 }
 
 function checkStoredPin(identifier: string, pin: string): boolean {
@@ -155,7 +122,7 @@ function checkStoredPin(identifier: string, pin: string): boolean {
   const candidateHashes = [
     pins[clean],
     pins[identifier.trim()],
-    digits ? pins[digits] : undefined,
+    digits && digits.length >= 4 ? pins[digits] : undefined,
   ].filter(Boolean) as string[];
 
   for (const hash of candidateHashes) {
@@ -166,9 +133,101 @@ function checkStoredPin(identifier: string, pin: string): boolean {
   return false;
 }
 
+function migrateLegacyPins(): void {
+  try {
+    if (!fs.existsSync(USER_PINS_FILE)) return;
+    const pins = getStoredPins();
+    let changed = false;
+    for (const [key, val] of Object.entries(pins)) {
+      if (typeof val === 'string' && !val.startsWith('scrypt:')) {
+        pins[key] = hashSecret(val);
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeJsonFile(USER_PINS_FILE, pins);
+    }
+  } catch (e) {
+    console.error('Failed to migrate pins:', e);
+  }
+}
+
+migrateLegacyPins();
+
+function getAdminEnvPasscode(): string {
+  return (process.env.ADMIN_PASSCODE || process.env.ADMIN_PASSWORD || '').trim();
+}
+
+function getAdminExpectedUsername(): string {
+  return (process.env.ADMIN_USERNAME || 'OCTOPUS INC').trim();
+}
+
+function hasStoredAdminPin(): boolean {
+  const pins = getStoredPins();
+  const storedProf = getStoredProfiles()[ADMIN_USER_ID];
+  const storedUsernameKey = storedProf?.username ? String(storedProf.username).trim().toLowerCase() : '';
+  return Boolean(
+    pins[ADMIN_USER_ID] ||
+      pins['octopus inc'] ||
+      (storedUsernameKey && pins[storedUsernameKey])
+  );
+}
+
+function isAdminConfigured(): boolean {
+  return Boolean(getAdminEnvPasscode() || hasStoredAdminPin());
+}
+
+function timingSafeStringMatch(a: string, b: string): boolean {
+  const key = crypto.createHash('sha256').update('repara-admin-compare').digest();
+  const digA = crypto.createHmac('sha256', key).update(a).digest();
+  const digB = crypto.createHmac('sha256', key).update(b).digest();
+  return crypto.timingSafeEqual(digA, digB);
+}
+
+function isAdminLoginIdentifier(identifier: string): boolean {
+  const cleanId = identifier.trim().toLowerCase();
+  if (!cleanId) return false;
+  const envUser = (process.env.ADMIN_USERNAME || '').trim().toLowerCase();
+  if (envUser) {
+    return cleanId === envUser;
+  }
+  const storedProf = getStoredProfiles()[ADMIN_USER_ID];
+  const storedName = storedProf?.username ? String(storedProf.username).trim().toLowerCase() : '';
+  if (storedName && cleanId === storedName) return true;
+  return cleanId === 'octopus inc' || cleanId === 'octopus@repara.app';
+}
+
+function verifyAdminCredentials(identifier: string, secret: string): boolean {
+  if (!isAdminLoginIdentifier(identifier)) return false;
+  const cleanSecret = secret.trim();
+  if (!cleanSecret) return false;
+
+  // process.env passcode overrides any locally stored fallback hash
+  const envPasscode = getAdminEnvPasscode();
+  if (envPasscode) {
+    return timingSafeStringMatch(cleanSecret, envPasscode);
+  }
+
+  return (
+    checkStoredPin(ADMIN_USER_ID, cleanSecret) ||
+    checkStoredPin('octopus inc', cleanSecret) ||
+    checkStoredPin(identifier.trim(), cleanSecret)
+  );
+}
+
 // ==========================================
-// 4. SANITIZATION & ANTI-XSS HELPERS (Item 6 & 7)
+// 4. SANITIZATION, URL SAFETY & SPAM PROTECTION
 // ==========================================
+export function escapeHtml(str: unknown): string {
+  if (typeof str !== 'string') return '';
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function sanitizeString(input: unknown, maxLen = 2000): string {
   if (typeof input !== 'string') return '';
   return input
@@ -201,14 +260,98 @@ const isValidEmail = (v: unknown): v is string =>
 
 function isValidBase64Image(dataUri: unknown): boolean {
   if (typeof dataUri !== 'string') return false;
-  if (!dataUri.startsWith('data:image/')) return false;
-  // Allow only safe raster image formats
-  const headerMatch = dataUri.match(/^data:image\/(jpeg|png|webp);base64,/i);
-  return Boolean(headerMatch);
+  return /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(dataUri);
+}
+
+function isValidBase64Video(dataUri: unknown): boolean {
+  if (typeof dataUri !== 'string') return false;
+  return /^data:video\/(webm|mp4|quicktime);base64,/i.test(dataUri);
+}
+
+function isSafeHttpUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isSafeMediaUrl(rawUrl: unknown): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  if (isValidBase64Image(trimmed) || isValidBase64Video(trimmed)) return true;
+  return isSafeHttpUrl(trimmed);
+}
+
+function maskEmail(email?: string): string {
+  if (!email || !email.includes('@')) return '';
+  const [local, domain] = email.split('@');
+  const prefix = local.slice(0, Math.min(2, local.length));
+  return `${prefix}•••@${domain}`;
+}
+
+function maskPhone(phone?: string): string {
+  if (!phone) return '';
+  const clean = phone.trim();
+  if (clean.length <= 4) return '••••';
+  return `${clean.slice(0, 4)}••••${clean.slice(-2)}`;
+}
+
+function hasSpamContent(texts: unknown[], maxUrls = 3): boolean {
+  const urlRe = /(https?:\/\/[^\s]+|www\.[^\s]+)/gi;
+  const repeatRe = /(.)\1{14,}/;
+  for (const t of texts) {
+    if (typeof t !== 'string') continue;
+    const matches = t.match(urlRe);
+    if (matches && matches.length > maxUrls) return true;
+    if (repeatRe.test(t)) return true;
+  }
+  return false;
+}
+
+function verifyAntiSpam(
+  req: express.Request,
+  res: express.Response,
+  candidateTexts: unknown[] = []
+): boolean {
+  const body = req.body || {};
+  const spamMeta = body._spam || body.spamMeta || body;
+
+  const hpValue =
+    typeof spamMeta?._hp === 'string'
+      ? spamMeta._hp
+      : typeof body.company_website_url === 'string'
+      ? body.company_website_url
+      : '';
+
+  if (hpValue.trim().length > 0) {
+    logSecurityEvent('SPAM_HONEYPOT_TRIGGERED', { path: req.path }, req);
+    res.status(400).json({ error: 'Automated submission rejected.' });
+    return false;
+  }
+
+  if (typeof spamMeta?._elapsed === 'number' && spamMeta._elapsed >= 0 && spamMeta._elapsed < 250) {
+    logSecurityEvent('SPAM_TOO_FAST_SUBMIT', { path: req.path, elapsed: spamMeta._elapsed }, req);
+    res.status(400).json({ error: 'Form submitted too quickly. Please try again.' });
+    return false;
+  }
+
+  if (hasSpamContent(candidateTexts)) {
+    logSecurityEvent('SPAM_CONTENT_DETECTED', { path: req.path }, req);
+    res.status(400).json({ error: 'Submission contains blocked spam patterns or excessive links.' });
+    return false;
+  }
+
+  return true;
 }
 
 // ==========================================
-// 5. SESSION & TOKEN MANAGEMENT (Item 1 & 9)
+// 6. SESSION, COOKIE & TOKEN MANAGEMENT
 // ==========================================
 interface ActiveSession {
   userId: string;
@@ -219,14 +362,19 @@ interface ActiveSession {
 
 const activeSessions = new Map<string, ActiveSession>();
 
-export function issueSessionToken(userId: string, role: string, username = ''): string {
+export function issueSessionToken(
+  userId: string,
+  role: string,
+  username = '',
+  _reserved = true
+): string {
   const prefix = role === 'admin' ? 'repara_adm_' : 'repara_usr_';
   const token = prefix + crypto.randomBytes(32).toString('hex');
   activeSessions.set(token, {
     userId,
     role,
     username,
-    expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000, // 7 days
+    expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
   });
   return token;
 }
@@ -242,150 +390,153 @@ export function verifySessionToken(token?: string): ActiveSession | null {
   return session;
 }
 
-// ==========================================
-// 6. DELETED STORES & VERIFICATIONS
-// ==========================================
-const DEMO_USER_IDS = [
-  'a1111111-1111-4111-8111-111111111101',
-  'a2222222-2222-4222-8222-222222222202',
-  'a3333333-3333-4333-8333-333333333303',
-  'a4444444-4444-4444-8444-444444444404',
-  'a5555555-5555-4555-8555-555555555505',
-  'a6666666-6666-4666-8666-666666666606',
-  'a7777777-7777-4777-8777-777777777707',
-  'a8888888-8888-4888-8888-888888888808',
-  'a9999999-9999-4999-8999-999999999909',
-  'b1010101-1010-4010-8010-101010101010',
-  '99999999-9999-4999-8999-999999999999',
-  'f107d958-330b-4082-8272-03c81817f2d5'
-];
-
-function getDeletedUsers(): Set<string> {
-  const set = new Set<string>();
-  try {
-    if (fs.existsSync(DELETED_USERS_FILE)) {
-      const arr = JSON.parse(fs.readFileSync(DELETED_USERS_FILE, 'utf-8'));
-      if (Array.isArray(arr)) arr.forEach(id => set.add(id));
+function parseCookies(req: express.Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const cookies: Record<string, string> = {};
+  if (!header) return cookies;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      cookies[key] = val;
     }
-  } catch {}
-  return set;
+  }
+  return cookies;
+}
+
+function setSessionCookie(
+  req: express.Request,
+  res: express.Response,
+  name: 'repara_session' | 'repara_admin_session',
+  token: string,
+  maxAgeSeconds = 7 * 24 * 60 * 60
+) {
+  const isHttps =
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production';
+
+  const parts = [
+    `${name}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    `Max-Age=${maxAgeSeconds}`,
+  ];
+  if (isHttps) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+
+  const existing = res.getHeader('Set-Cookie');
+  const nextVal = parts.join('; ');
+  if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, nextVal]);
+  } else if (existing) {
+    res.setHeader('Set-Cookie', [String(existing), nextVal]);
+  } else {
+    res.setHeader('Set-Cookie', [nextVal]);
+  }
+}
+
+function clearSessionCookies(req: express.Request, res: express.Response) {
+  setSessionCookie(req, res, 'repara_session', '', 0);
+  setSessionCookie(req, res, 'repara_admin_session', '', 0);
+}
+
+function getAuthTokenFromRequest(req: express.Request): string | undefined {
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Bearer ')) {
+    const bearer = header.slice(7).trim();
+    if (bearer && bearer !== 'undefined' && bearer !== 'null') return bearer;
+  }
+  const cookies = parseCookies(req);
+  return cookies.repara_admin_session || cookies.repara_session || undefined;
+}
+
+// ==========================================
+// 7. LOCAL PERSISTENT STORES & SEED FALLBACKS
+// ==========================================
+function getDeletedUsers(): Set<string> {
+  const arr = readJsonFile<string[]>(DELETED_USERS_FILE, []);
+  return new Set(Array.isArray(arr) ? arr : []);
 }
 
 function addDeletedUser(userId: string) {
-  try {
-    const set = getDeletedUsers();
-    set.add(userId);
-    fs.writeFileSync(DELETED_USERS_FILE, JSON.stringify(Array.from(set), null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to persist deleted user:', e);
-  }
+  const set = getDeletedUsers();
+  set.add(userId);
+  writeJsonFile(DELETED_USERS_FILE, Array.from(set));
 }
 
 function getDeletedGigs(): Set<string> {
-  const set = new Set<string>();
-  try {
-    if (fs.existsSync(DELETED_GIGS_FILE)) {
-      const arr = JSON.parse(fs.readFileSync(DELETED_GIGS_FILE, 'utf-8'));
-      if (Array.isArray(arr)) arr.forEach(id => set.add(id));
-    }
-  } catch {}
-  return set;
+  const arr = readJsonFile<string[]>(DELETED_GIGS_FILE, []);
+  return new Set(Array.isArray(arr) ? arr : []);
 }
 
 function addDeletedGig(gigId: string) {
-  try {
-    const set = getDeletedGigs();
-    set.add(gigId);
-    fs.writeFileSync(DELETED_GIGS_FILE, JSON.stringify(Array.from(set), null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to persist deleted gig:', e);
-  }
+  const set = getDeletedGigs();
+  set.add(gigId);
+  writeJsonFile(DELETED_GIGS_FILE, Array.from(set));
 }
 
-function getStoredVerifications(): Record<string, { isVerified: boolean; verificationLabel: string; selfieVideo?: string }> {
-  try {
-    if (fs.existsSync(VERIFICATIONS_FILE)) {
-      return JSON.parse(fs.readFileSync(VERIFICATIONS_FILE, 'utf-8'));
-    }
-  } catch {}
-  return {};
+function getStoredVerifications(): Record<
+  string,
+  { isVerified: boolean; verificationLabel: string; selfieVideo?: string }
+> {
+  return readJsonFile(VERIFICATIONS_FILE, {});
 }
 
 function saveStoredVerification(userId: string, isVerified: boolean, verificationLabel: string) {
-  try {
-    const store = getStoredVerifications();
-    store[userId] = {
-      isVerified,
-      verificationLabel,
-      selfieVideo: isVerified ? '' : store[userId]?.selfieVideo
-    };
-    fs.writeFileSync(VERIFICATIONS_FILE, JSON.stringify(store, null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to save verification override:', e);
-  }
+  const store = getStoredVerifications();
+  store[userId] = {
+    isVerified,
+    verificationLabel,
+    selfieVideo: isVerified ? '' : store[userId]?.selfieVideo,
+  };
+  writeJsonFile(VERIFICATIONS_FILE, store);
 }
 
 function getStoredProfiles(): Record<string, any> {
-  try {
-    if (fs.existsSync(USER_PROFILES_FILE)) {
-      return JSON.parse(fs.readFileSync(USER_PROFILES_FILE, 'utf-8'));
-    }
-  } catch {}
-  return {};
+  return readJsonFile(USER_PROFILES_FILE, {});
 }
 
 function saveStoredProfile(userId: string, profileUpdates: any) {
-  try {
-    const store = getStoredProfiles();
-    store[userId] = {
-      ...(store[userId] || {}),
-      ...profileUpdates,
-      id: userId,
-      updated_at: new Date().toISOString()
-    };
-    fs.writeFileSync(USER_PROFILES_FILE, JSON.stringify(store, null, 2), 'utf-8');
-    return store[userId];
-  } catch (e) {
-    console.error('Failed to save profile override:', e);
-    return null;
-  }
+  const store = getStoredProfiles();
+  store[userId] = {
+    ...(store[userId] || {}),
+    ...profileUpdates,
+    id: userId,
+    updated_at: new Date().toISOString(),
+  };
+  writeJsonFile(USER_PROFILES_FILE, store);
+  return store[userId];
 }
 
 function getStoredGigs(): Record<string, any> {
-  try {
-    if (fs.existsSync(USER_GIGS_FILE)) {
-      return JSON.parse(fs.readFileSync(USER_GIGS_FILE, 'utf-8'));
-    }
-  } catch {}
-  return {};
+  return readJsonFile(USER_GIGS_FILE, {});
 }
 
 function saveStoredGig(gigId: string, gigData: any) {
-  try {
-    const store = getStoredGigs();
-    store[gigId] = {
-      ...(store[gigId] || {}),
-      ...gigData,
-      id: gigId,
-      updated_at: new Date().toISOString()
-    };
-    fs.writeFileSync(USER_GIGS_FILE, JSON.stringify(store, null, 2), 'utf-8');
-    return store[gigId];
-  } catch (e) {
-    console.error('Failed to save gig store:', e);
-    return null;
-  }
+  const store = getStoredGigs();
+  store[gigId] = {
+    ...(store[gigId] || {}),
+    ...gigData,
+    id: gigId,
+    updated_at: new Date().toISOString(),
+  };
+  writeJsonFile(USER_GIGS_FILE, store);
+  return store[gigId];
 }
 
 function deleteStoredGig(gigId: string) {
-  try {
-    const store = getStoredGigs();
-    if (store[gigId]) {
-      delete store[gigId];
-      fs.writeFileSync(USER_GIGS_FILE, JSON.stringify(store, null, 2), 'utf-8');
-    }
-  } catch (e) {
-    console.error('Failed to delete stored gig:', e);
+  const store = getStoredGigs();
+  if (store[gigId]) {
+    delete store[gigId];
+    writeJsonFile(USER_GIGS_FILE, store);
   }
 }
 
@@ -400,68 +551,299 @@ interface PendingReset {
 }
 
 function getPendingResets(): Record<string, PendingReset> {
-  try {
-    if (fs.existsSync(PENDING_RESETS_FILE)) {
-      return JSON.parse(fs.readFileSync(PENDING_RESETS_FILE, 'utf-8'));
-    }
-  } catch {}
-  return {};
+  return readJsonFile(PENDING_RESETS_FILE, {});
 }
 
 function savePendingReset(userId: string, data: PendingReset) {
-  try {
-    const resets = getPendingResets();
-    resets[userId] = data;
-    fs.writeFileSync(PENDING_RESETS_FILE, JSON.stringify(resets, null, 2), 'utf-8');
-  } catch (e) {
-    console.error('Failed to save pending reset:', e);
+  const resets = getPendingResets();
+  resets[userId] = data;
+  writeJsonFile(PENDING_RESETS_FILE, resets);
+}
+
+const DEFAULT_SEED_PROFILES: any[] = [
+  {
+    id: ADMIN_USER_ID,
+    username: 'OCTOPUS INC',
+    email: 'octopus@repara.app',
+    phone: '+237690000000',
+    role: 'admin',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic: 'https://ui-avatars.com/api/?name=Admin&background=5C3A24&color=FAF3E7',
+    bio: 'Platform administration and safety compliance.',
+    hq_location: 'Douala, Cameroon',
+    company_name: 'OCTOPUS INC',
+    registration_number: 'RC/DLA/2026/B/001',
+    website_url: 'https://repara.app',
+    preferred_language: 'en',
+    skills: [],
+    created_at: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'a1111111-1111-4111-8111-111111111101',
+    username: 'Junior Mbarga',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?w=400&auto=format&fit=crop&q=80',
+    bio: 'Master Plumber with 8+ years experience solving leaks, pipe fittings, and water heater installs across Douala.',
+    skills: ['Plumber', 'Pipe Fitting', 'Water Heaters', 'Leak Repair'],
+    hq_location: 'Akwa, Douala',
+    preferred_language: 'fr',
+  },
+  {
+    id: 'a2222222-2222-4222-8222-222222222202',
+    username: 'Solange Fotso',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=400&auto=format&fit=crop&q=80',
+    bio: 'Certified electrical engineer and residential technician. Specializing in circuit breakers, solar installations, and wiring.',
+    skills: ['Electrician', 'Solar Panels', 'Wiring', 'Circuit Breakers'],
+    hq_location: 'Bastos, Yaoundé',
+    preferred_language: 'en',
+  },
+  {
+    id: 'a3333333-3333-4333-8333-333333333303',
+    username: 'Yannick Onana',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80',
+    bio: 'Cooling systems and generator specialist. Fast recharge, compressor repair, and regular maintenance.',
+    skills: ['AC Technician', 'Generator Repair', 'Refrigeration'],
+    hq_location: 'Bonapriso, Douala',
+    preferred_language: 'fr',
+  },
+  {
+    id: 'a4444444-4444-4444-8444-444444444404',
+    username: 'Paulina Nkwenti',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80',
+    bio: 'Professional interior and exterior painting contractor with 7 years of work in Bamenda.',
+    skills: ['Painting', 'Waterproofing', 'Wall Finishing'],
+    hq_location: 'Commercial Avenue, Bamenda (Northwest)',
+    preferred_language: 'en',
+  },
+  {
+    id: 'a5555555-5555-4555-8555-555555555505',
+    username: 'Fabrice Tcheutchoua',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&auto=format&fit=crop&q=80',
+    bio: 'Master carpenter and cabinet maker in Bafoussam.',
+    skills: ['Carpentry', 'Cabinet Making', 'Roof Framing'],
+    hq_location: 'Bafoussam (West Region)',
+    preferred_language: 'fr',
+  },
+  {
+    id: 'a6666666-6666-4666-8666-666666666606',
+    username: 'Divine Enow',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=400&auto=format&fit=crop&q=80',
+    bio: 'Certified arc and MIG welder serving Buea and Limbe.',
+    skills: ['Welder', 'Metal Fabrication', 'Burglar Proofing'],
+    hq_location: 'Molyko, Buea (Southwest)',
+    preferred_language: 'en',
+  },
+  {
+    id: 'a7777777-7777-4777-8777-777777777707',
+    username: 'Oumarou Bouba',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=400&auto=format&fit=crop&q=80',
+    bio: 'Diesel generator and electric pump mechanic serving Garoua.',
+    skills: ['Generator Repair', 'Industrial Motors', 'Water Pumps'],
+    hq_location: 'Garoua (North Region)',
+    preferred_language: 'fr',
+  },
+  {
+    id: 'a8888888-8888-4888-8888-888888888808',
+    username: 'Ibrahim Bello',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=400&auto=format&fit=crop&q=80',
+    bio: 'Solar technician and renewable energy specialist in Maroua.',
+    skills: ['Solar Panels', 'Inverters', 'Backup Power'],
+    hq_location: 'Maroua (Far North Region)',
+    preferred_language: 'fr',
+  },
+  {
+    id: 'a9999999-9999-4999-8999-999999999909',
+    username: 'Jean-Pierre Mvondo',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=400&auto=format&fit=crop&q=80',
+    bio: 'Experienced plumbing and maritime pipeline technician in Kribi.',
+    skills: ['Plumber', 'Pool Maintenance', 'Drainage Systems'],
+    hq_location: 'Kribi (South Region)',
+    preferred_language: 'fr',
+  },
+  {
+    id: 'b1010101-1010-4010-8010-101010101010',
+    username: 'Samuel Ndongo',
+    role: 'individual',
+    is_verified: true,
+    verification_label: 'verified',
+    profile_pic:
+      'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=400&auto=format&fit=crop&q=80',
+    bio: 'Certified building electrician in Bertoua.',
+    skills: ['Electrician', 'Industrial Wiring', 'Panel Upgrades'],
+    hq_location: 'Bertoua (East Region)',
+    preferred_language: 'fr',
+  },
+];
+
+// ==========================================
+// 8. FIELD-LEVEL PII & KYC PROJECTION
+// ==========================================
+function projectProfile(
+  rawUser: any,
+  viewer: { uid?: string; isAdmin?: boolean }
+): Record<string, any> {
+  if (!rawUser) return {};
+  const isOwnerOrAdmin =
+    Boolean(viewer.isAdmin) || (Boolean(viewer.uid) && viewer.uid === rawUser.id);
+
+  const basePublic = {
+    id: rawUser.id,
+    username: rawUser.username || rawUser.company_name || '',
+    company_name: rawUser.company_name || '',
+    profile_pic: rawUser.profile_pic || '',
+    bio: rawUser.bio || '',
+    skills: Array.isArray(rawUser.skills) ? rawUser.skills : [],
+    hq_location: rawUser.hq_location || '',
+    website_url: rawUser.website_url || '',
+    role: rawUser.role || 'individual',
+    is_verified: Boolean(rawUser.is_verified),
+    verification_label: rawUser.verification_label || 'not verified',
+    is_suspended: Boolean(rawUser.is_suspended),
+    preferred_language: rawUser.preferred_language === 'fr' ? 'fr' : 'en',
+    buyer_data: rawUser.buyer_data || { orders: [] },
+    seller_data: rawUser.seller_data || { gigs: [], ratings: [] },
+    created_at: rawUser.created_at || new Date().toISOString(),
+    updated_at: rawUser.updated_at || new Date().toISOString(),
+  };
+
+  if (!isOwnerOrAdmin) {
+    return {
+      ...basePublic,
+      email: '',
+      phone: '',
+      company_phone: '',
+      registration_number: '',
+      document_url: '',
+      id_images: { front: '', back: '' },
+      selfie_video: '',
+      suspension_reason: '',
+      team_members: [],
+    };
   }
+
+  return {
+    ...basePublic,
+    email: rawUser.email || '',
+    phone: rawUser.phone || '',
+    company_phone: rawUser.company_phone || '',
+    registration_number: rawUser.registration_number || '',
+    document_url: rawUser.document_url || '',
+    id_images: rawUser.id_images || { front: '', back: '' },
+    selfie_video: rawUser.selfie_video || '',
+    suspension_reason: rawUser.suspension_reason || '',
+    team_members: Array.isArray(rawUser.team_members) ? rawUser.team_members : [],
+  };
+}
+
+function projectSellerSummary(sellerRow: any) {
+  if (!sellerRow) return undefined;
+  return {
+    id: sellerRow.id,
+    username: sellerRow.username || sellerRow.company_name || '',
+    companyName: sellerRow.company_name || '',
+    profilePic: sellerRow.profile_pic || '',
+    bio: sellerRow.bio || '',
+    skills: Array.isArray(sellerRow.skills) ? sellerRow.skills : [],
+    hqLocation: sellerRow.hq_location || '',
+    websiteUrl: sellerRow.website_url || '',
+    role: sellerRow.role || 'individual',
+    isVerified: Boolean(sellerRow.is_verified),
+    verificationLabel: sellerRow.verification_label || 'not verified',
+    isSuspended: Boolean(sellerRow.is_suspended),
+    createdAt: sellerRow.created_at || '',
+  };
 }
 
 // ==========================================
-// 7. SUPABASE SERVER CLIENT (Item 10)
+// 9. SUPABASE SERVER CLIENT (ENV-DRIVEN ONLY)
 // ==========================================
 function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl || typeof rawUrl !== 'string') {
-    return 'https://nudcqrloqmvarslmwvjk.supabase.co';
-  }
+  if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
   let url = rawUrl.trim().replace(/\/+$/, '');
   url = url.replace(/\/rest\/v1\/?$/i, '').replace(/\/rest\/?$/i, '');
   url = url.replace(/\/+$/, '');
-  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+  if (url && !url.startsWith('http://') && !url.startsWith('https://')) {
     url = `https://${url}`;
   }
-  return url || 'https://nudcqrloqmvarslmwvjk.supabase.co';
+  return url;
 }
 
 const SUPABASE_URL = normalizeSupabaseUrl(
-  process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL
+  process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
 );
-const SUPABASE_ANON_KEY =
-  process.env.VITE_SUPABASE_ANON_KEY ||
+const SUPABASE_KEY = (
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
   process.env.SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im51ZGNxcmxvcW12YXJzbG13dmprIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgzMjc3MjQsImV4cCI6MjEwMzkwMzcyNH0.u-jG2VOK3Kt6PaUrWGIeES4zQLN_7RG--r0T3CePPIU';
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  ''
+).trim();
 
-export const supabaseServer = createSupabaseClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+export const supabaseServer: SupabaseClient | null =
+  SUPABASE_URL && SUPABASE_KEY
+    ? createSupabaseClient(SUPABASE_URL, SUPABASE_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      })
+    : null;
 
 let serviceSessionReady = false;
 async function ensureServiceAuth() {
-  if (serviceSessionReady) return;
+  if (!supabaseServer || serviceSessionReady) return;
+  const email = (process.env.REPARA_SERVICE_EMAIL || '').trim();
+  const password = (process.env.REPARA_SERVICE_PASSWORD || '').trim();
+  if (!email || !password) {
+    serviceSessionReady = true;
+    return;
+  }
   try {
-    const email = 'repara_service_system@repara.internal';
-    const password = 'ReparaServiceSecret2026!';
     const { error } = await supabaseServer.auth.signInWithPassword({ email, password });
     if (error) {
       await supabaseServer.auth.signUp({ email, password });
     }
-    serviceSessionReady = true;
   } catch {
+    // Silent fallback
+  } finally {
     serviceSessionReady = true;
   }
 }
 
 // ==========================================
-// 8. EXPRESS EXTENSION & AUTH MIDDLEWARES (Item 1 & 9)
+// 10. EXPRESS TYPES & AUTH MIDDLEWARES
 // ==========================================
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -474,99 +856,95 @@ declare global {
   }
 }
 
-export const requireAuth: express.RequestHandler = async (req, res, next) => {
-  try {
-    const header = req.headers.authorization || '';
-    const [scheme, token] = header.split(' ');
-    if (scheme !== 'Bearer' || !token) {
-      logSecurityEvent('MISSING_AUTH_TOKEN', { path: req.path }, req);
-      res.status(401).json({ error: 'Missing or malformed Authorization header.' });
-      return;
-    }
+async function resolveViewerFromRequest(
+  req: express.Request
+): Promise<{ uid?: string; role?: string; isAdmin: boolean }> {
+  const token = getAuthTokenFromRequest(req);
+  if (!token) {
+    return { isAdmin: false };
+  }
 
-    // 1. Check verified session token
-    const localSession = verifySessionToken(token);
-    if (localSession) {
-      req.uid = localSession.userId;
-      req.userRole = localSession.role;
-      req.isAdmin = localSession.role === 'admin';
-      return next();
-    }
+  const localSession = verifySessionToken(token);
+  if (localSession) {
+    return {
+      uid: localSession.userId,
+      role: localSession.role,
+      isAdmin: localSession.role === 'admin',
+    };
+  }
 
-    // 2. Check Supabase token
+  if (supabaseServer) {
     try {
-      const { data: { user }, error } = await supabaseServer.auth.getUser(token);
+      const {
+        data: { user },
+        error,
+      } = await supabaseServer.auth.getUser(token);
       if (user && !error) {
-        req.uid = user.id;
         const { data: profile } = await supabaseServer
           .from('profiles')
           .select('role')
           .eq('id', user.id)
           .maybeSingle();
-        req.userRole = profile?.role || 'buyer';
-        req.isAdmin = req.userRole === 'admin';
-        return next();
+        const role = profile?.role || 'individual';
+        const cookies = parseCookies(req);
+        const admCookieSession = verifySessionToken(cookies.repara_admin_session);
+        const hasAdminSession = Boolean(
+          admCookieSession && admCookieSession.userId === user.id && admCookieSession.role === 'admin'
+        );
+        return {
+          uid: user.id,
+          role,
+          isAdmin: role === 'admin' && hasAdminSession,
+        };
       }
-    } catch {
-      // Fallback failed
-    }
+    } catch {}
+  }
 
-    logSecurityEvent('INVALID_SESSION_TOKEN', { path: req.path }, req);
-    res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
-  } catch (err) {
+  return { isAdmin: false };
+}
+
+export const requireAuth: express.RequestHandler = async (req, res, next) => {
+  try {
+    const viewer = await resolveViewerFromRequest(req);
+    if (!viewer.uid) {
+      logSecurityEvent('MISSING_OR_INVALID_AUTH', { path: req.path }, req);
+      res.status(401).json({ error: 'Authentication required. Please sign in.' });
+      return;
+    }
+    req.uid = viewer.uid;
+    req.userRole = viewer.role;
+    req.isAdmin = viewer.isAdmin;
+    next();
+  } catch {
     res.status(401).json({ error: 'Authentication failed.' });
   }
 };
 
 export const requireAdmin: express.RequestHandler = async (req, res, next) => {
   try {
-    const header = req.headers.authorization || '';
-    const [scheme, token] = header.split(' ');
-    if (scheme !== 'Bearer' || !token) {
-      logSecurityEvent('UNAUTHORIZED_ADMIN_ATTEMPT_NO_TOKEN', { path: req.path }, req);
+    const viewer = await resolveViewerFromRequest(req);
+    if (!viewer.uid) {
+      logSecurityEvent('UNAUTHORIZED_ADMIN_NO_SESSION', { path: req.path }, req);
       res.status(403).json({ error: 'Access denied: Admin authorization required.' });
       return;
     }
-
-    // 1. Local session check
-    const localSession = verifySessionToken(token);
-    if (localSession && localSession.role === 'admin') {
-      req.uid = localSession.userId;
-      req.userRole = 'admin';
-      req.isAdmin = true;
-      return next();
+    if (viewer.role !== 'admin' || !viewer.isAdmin) {
+      logSecurityEvent('UNAUTHORIZED_ADMIN_WRONG_ROLE', { path: req.path, uid: viewer.uid }, req);
+      res.status(403).json({ error: 'Access denied: Administrator permissions required.' });
+      return;
     }
-
-    // 2. Supabase token check
-    try {
-      const { data: { user }, error } = await supabaseServer.auth.getUser(token);
-      if (user && !error) {
-        const { data: profile } = await supabaseServer
-          .from('profiles')
-          .select('role')
-          .eq('id', user.id)
-          .maybeSingle();
-        if (profile?.role === 'admin') {
-          req.uid = user.id;
-          req.userRole = 'admin';
-          req.isAdmin = true;
-          return next();
-        }
-      }
-    } catch {}
-
-    logSecurityEvent('UNAUTHORIZED_ADMIN_ATTEMPT_INVALID_TOKEN', { path: req.path }, req);
-    res.status(403).json({ error: 'Access denied: You do not have administrator permissions.' });
-  } catch (err) {
+    req.uid = viewer.uid;
+    req.userRole = 'admin';
+    req.isAdmin = true;
+    next();
+  } catch {
     res.status(403).json({ error: 'Admin authorization failed.' });
   }
 };
 
-/** Shared Resend dispatch, falls back to a console-logged mock if unconfigured. */
 async function sendViaResend(to: string, subject: string, html: string) {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
-    console.warn('RESEND_API_KEY is not set. Mocking email send to:', to);
     return { success: true, mocked: true };
   }
   const resend = new Resend(apiKey);
@@ -580,20 +958,136 @@ async function sendViaResend(to: string, subject: string, html: string) {
   return { success: true, data };
 }
 
+// Helper: Resolve unified profile by id, username, email, or phone without N+1 queries
+async function findMergedProfileById(userId: string): Promise<any | null> {
+  const deletedSet = getDeletedUsers();
+  if (deletedSet.has(userId)) return null;
+
+  let sbData: any = null;
+  if (supabaseServer) {
+    await ensureServiceAuth();
+    const { data } = await supabaseServer.from('profiles').select('*').eq('id', userId).maybeSingle();
+    sbData = data;
+  }
+
+  const stored = getStoredProfiles()[userId];
+  const seed = DEFAULT_SEED_PROFILES.find((p) => p.id === userId);
+  const overrides = getStoredVerifications();
+
+  if (!sbData && !stored && !seed && !overrides[userId]) return null;
+
+  let merged = {
+    ...(seed || {}),
+    ...(sbData || {}),
+    ...(stored || {}),
+    id: userId,
+  };
+  if (overrides[userId]) {
+    merged = {
+      ...merged,
+      is_verified: overrides[userId].isVerified,
+      verification_label: overrides[userId].verificationLabel,
+      selfie_video: overrides[userId].isVerified ? '' : merged.selfie_video,
+    };
+  }
+  return merged;
+}
+
+async function findProfileByIdentifier(identifier: string): Promise<any | null> {
+  const clean = identifier.trim().toLowerCase();
+  const cleanDigits = identifier.replace(/\D/g, '');
+  const deletedSet = getDeletedUsers();
+
+  const matchesProfile = (p: any) => {
+    if (!p || !p.id || deletedSet.has(p.id)) return false;
+    if (p.id === identifier.trim()) return true;
+    if ((p.username || '').toLowerCase() === clean) return true;
+    if ((p.company_name || '').toLowerCase() === clean) return true;
+    if ((p.email || '').toLowerCase() === clean) return true;
+    if (cleanDigits.length >= 6) {
+      const ph = (p.phone || '').replace(/\D/g, '');
+      const cph = (p.company_phone || '').replace(/\D/g, '');
+      if ((ph && (ph === cleanDigits || ph.endsWith(cleanDigits))) || (cph && (cph === cleanDigits || cph.endsWith(cleanDigits)))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Check local stored profiles first
+  const storedProfiles = getStoredProfiles();
+  for (const [id, prof] of Object.entries(storedProfiles)) {
+    const candidate = { id, ...prof };
+    if (matchesProfile(candidate)) {
+      return findMergedProfileById(id);
+    }
+  }
+
+  // Targeted parameterized query against Supabase (no full table scan!)
+  if (supabaseServer) {
+    await ensureServiceAuth();
+    const safeLike = identifier.trim().replace(/[,%()]/g, '');
+    const { data } = await supabaseServer
+      .from('profiles')
+      .select('*')
+      .or(`username.ilike.${safeLike},company_name.ilike.${safeLike},email.ilike.${safeLike},phone.eq.${safeLike}`)
+      .limit(5);
+    const matched = (data || []).find(matchesProfile);
+    if (matched) {
+      return findMergedProfileById(matched.id);
+    }
+  }
+
+  // Check default seeds (e.g. OCTOPUS INC admin)
+  const seedMatch = DEFAULT_SEED_PROFILES.find(matchesProfile);
+  if (seedMatch) {
+    return findMergedProfileById(seedMatch.id);
+  }
+
+  return null;
+}
+
+function getAllProfilesMap(): Map<string, any> {
+  const map = new Map<string, any>();
+  const deletedSet = getDeletedUsers();
+  const overrides = getStoredVerifications();
+  const stored = getStoredProfiles();
+
+  for (const seed of DEFAULT_SEED_PROFILES) {
+    if (!deletedSet.has(seed.id)) {
+      map.set(seed.id, { ...seed });
+    }
+  }
+  for (const [id, prof] of Object.entries(stored)) {
+    if (!id || deletedSet.has(id)) continue;
+    const prev = map.get(id) || {};
+    map.set(id, { ...prev, ...prof, id });
+  }
+  for (const [id, ov] of Object.entries(overrides)) {
+    const existing = map.get(id);
+    if (existing) {
+      map.set(id, {
+        ...existing,
+        is_verified: ov.isVerified,
+        verification_label: ov.verificationLabel,
+        selfie_video: ov.isVerified ? '' : existing.selfie_video,
+      });
+    }
+  }
+  return map;
+}
+
 // ==========================================
-// 9. SERVER INITIALIZATION & ROUTING
+// 11. SERVER INITIALIZATION & ROUTING
 // ==========================================
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  // ITEM 20: Disable Express fingerprinting header
   app.disable('x-powered-by');
-
-  // Trust proxy for accurate client IP behind cloud load balancer
   app.set('trust proxy', 1);
 
-  // ITEM 4: Enforce HTTPS in production
+  // Enforce HTTPS in production
   app.use((req, res, next) => {
     if (
       process.env.NODE_ENV === 'production' &&
@@ -605,7 +1099,7 @@ async function startServer() {
     next();
   });
 
-  // ITEM 14: Comprehensive Security Headers with AI Studio Iframe Compatibility
+  // Security headers compatible with AI Studio preview iframe
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -619,7 +1113,7 @@ async function startServer() {
     next();
   });
 
-  // ITEM 23: Block Direct Requests for Sensitive Exposed Files (allow legitimate Vite frontend assets)
+  // Block sensitive dotfiles & internal server data files
   app.use((req, res, next) => {
     const p = req.path.toLowerCase();
     const isSensitive =
@@ -631,7 +1125,8 @@ async function startServer() {
       p.endsWith('.key') ||
       p.endsWith('.log') ||
       p === '/server.ts' ||
-      p === '/server.cjs';
+      p === '/server.cjs' ||
+      p === '/firebase-applet-config.json';
 
     if (isSensitive) {
       logSecurityEvent('BLOCKED_SENSITIVE_FILE_REQUEST', { path: req.path }, req);
@@ -640,31 +1135,40 @@ async function startServer() {
     next();
   });
 
-  // ITEM 13 & 16: Restrict CORS and Defend Against CSRF
+  // Restrict CORS & Defend Against Cross-Origin CSRF
   app.use((req, res, next) => {
     const origin = req.headers.origin;
     const host = req.headers.host;
 
-    if (origin) {
-      const originHost = origin.replace(/^https?:\/\//, '').split(':')[0];
+    const isAllowedOrigin = (rawOrigin: string) => {
+      const originHost = rawOrigin.replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
       const serverHost = host ? host.split(':')[0] : '';
-      const isLocalhost = originHost === 'localhost' || originHost === '127.0.0.1';
-      const isAllowedDomain =
+      return (
+        originHost === 'localhost' ||
+        originHost === '127.0.0.1' ||
         originHost === serverHost ||
         originHost.endsWith('.run.app') ||
         originHost.endsWith('.google.com') ||
         originHost.endsWith('.google.corp') ||
-        originHost.endsWith('.aistudio.google.com');
-      const isMatch = isLocalhost || isAllowedDomain;
+        originHost.endsWith('.aistudio.google.com')
+      );
+    };
 
-      if (isMatch) {
+    if (origin) {
+      if (isAllowedOrigin(origin)) {
         res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
       } else if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
         logSecurityEvent('CSRF_CROSS_ORIGIN_MUTATION_REJECTED', { origin, host, path: req.path }, req);
         return res.status(403).json({ error: 'Cross-origin request rejected.' });
+      }
+    } else if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) && req.headers.cookie && req.headers.referer) {
+      if (!isAllowedOrigin(req.headers.referer)) {
+        logSecurityEvent('CSRF_REFERER_REJECTED', { referer: req.headers.referer, path: req.path }, req);
+        return res.status(403).json({ error: 'Cross-origin referer rejected.' });
       }
     }
 
@@ -674,10 +1178,8 @@ async function startServer() {
     next();
   });
 
-  // ITEM 18: Upload limits (5MB JSON limit for avatar/document uploads)
   app.use(express.json({ limit: '5mb' }));
 
-  // ITEM 6: Reject Prototype Pollution payloads
   app.use((req, res, next) => {
     if (req.body && !checkPrototypePollution(req.body)) {
       logSecurityEvent('PROTOTYPE_POLLUTION_ATTEMPT', { path: req.path }, req);
@@ -687,121 +1189,469 @@ async function startServer() {
   });
 
   // ==========================================
-  // 10. RATE LIMITING (Item 12)
+  // 12. RATE LIMITERS
   // ==========================================
-  // Global API budget to prevent automated scraping or denial of service
   const globalApiLimiter = rateLimit({
     windowMs: 60_000,
-    max: 150,
+    max: 180,
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res) => {
       logSecurityEvent('GLOBAL_RATE_LIMIT_TRIPPED', { path: req.path }, req);
       res.status(429).json({ error: 'Too many requests. Please slow down.' });
-    }
+    },
   });
   app.use('/api', globalApiLimiter);
 
-  // Sensitive endpoint limiters
   const chatLimiter = rateLimit({ windowMs: 60_000, max: 20, standardHeaders: true, legacyHeaders: false });
   const diagnoseLimiter = rateLimit({ windowMs: 60_000, max: 30, standardHeaders: true, legacyHeaders: false });
   const emailLimiter = rateLimit({ windowMs: 60_000, max: 10, standardHeaders: true, legacyHeaders: false });
   const smsLimiter = rateLimit({ windowMs: 15 * 60_000, max: 5, standardHeaders: true, legacyHeaders: false });
-  const passwordResetLimiter = rateLimit({ windowMs: 15 * 60_000, max: 5, standardHeaders: true, legacyHeaders: false });
+  const passwordResetLimiter = rateLimit({ windowMs: 15 * 60_000, max: 6, standardHeaders: true, legacyHeaders: false });
+  const registerLimiter = rateLimit({ windowMs: 15 * 60_000, max: 15, standardHeaders: true, legacyHeaders: false });
+  const writeSpamLimiter = rateLimit({ windowMs: 60_000, max: 30, standardHeaders: true, legacyHeaders: false });
   const pinAuthLimiter = rateLimit({
     windowMs: 15 * 60_000,
-    max: 6,
+    max: 10,
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res) => {
       logSecurityEvent('PIN_BRUTE_FORCE_THROTTLED', { path: req.path }, req);
-      res.status(429).json({ error: 'Too many login attempts. Account temporarily locked for 15 minutes.' });
-    }
+      res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes.' });
+    },
   });
 
   // ==========================================
-  // 11. AUTHENTICATION & PIN RESET ROUTES (Items 1, 5, 17)
+  // 13. SESSION & AUTH ROUTES
   // ==========================================
 
-  // 1. Request PIN / Password Reset (supports username, email, OR phone number)
+  // Current authenticated session lookup (uses HttpOnly cookies or Bearer header)
+  app.get('/api/auth/session', async (req, res) => {
+    try {
+      const viewer = await resolveViewerFromRequest(req);
+      if (!viewer.uid) {
+        return res.json({ authenticated: false, user: null, isAdmin: false });
+      }
+      const profile = await findMergedProfileById(viewer.uid);
+      if (!profile) {
+        return res.json({ authenticated: false, user: null, isAdmin: false });
+      }
+      const safeUser = projectProfile(profile, { uid: viewer.uid, isAdmin: viewer.isAdmin });
+      res.json({
+        authenticated: true,
+        user: safeUser,
+        isAdmin: viewer.isAdmin,
+      });
+    } catch {
+      res.json({ authenticated: false, user: null, isAdmin: false });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = getAuthTokenFromRequest(req);
+    if (token) activeSessions.delete(token);
+    const cookies = parseCookies(req);
+    if (cookies.repara_session) activeSessions.delete(cookies.repara_session);
+    if (cookies.repara_admin_session) activeSessions.delete(cookies.repara_admin_session);
+    clearSessionCookies(req, res);
+    res.json({ success: true });
+  });
+
+  app.get('/api/auth/admin/setup-status', (_req, res) => {
+    res.json({
+      adminConfigured: isAdminConfigured(),
+      envConfigured: Boolean(getAdminEnvPasscode()),
+    });
+  });
+
+  // One-time first-run admin password setup (locks itself once claimed or when ADMIN_PASSCODE is set)
+  app.post('/api/auth/admin/setup', pinAuthLimiter, async (req, res) => {
+    try {
+      const { username, password } = req.body || {};
+      if (!verifyAntiSpam(req, res, [username])) return;
+
+      if (isAdminConfigured()) {
+        res.status(403).json({ error: 'Admin password is already configured. Please sign in.' });
+        return;
+      }
+
+      if (!isNonEmptyString(password, 100) || password.trim().length < 6) {
+        res.status(400).json({ error: 'Admin password must be at least 6 characters.' });
+        return;
+      }
+
+      const desiredUsername = isNonEmptyString(username, 80)
+        ? sanitizeString(username, 80)
+        : getAdminExpectedUsername();
+      if (!desiredUsername) {
+        res.status(400).json({ error: 'Valid admin username is required.' });
+        return;
+      }
+
+      saveStoredPin(ADMIN_USER_ID, password.trim(), [
+        desiredUsername,
+        'OCTOPUS INC',
+        'octopus@repara.app',
+      ]);
+
+      const adminProfile = saveStoredProfile(ADMIN_USER_ID, {
+        ...(DEFAULT_SEED_PROFILES[0] || {}),
+        id: ADMIN_USER_ID,
+        username: desiredUsername,
+        role: 'admin',
+        is_verified: true,
+        verification_label: 'verified',
+      });
+
+      const adminToken = issueSessionToken(ADMIN_USER_ID, 'admin', desiredUsername);
+      setSessionCookie(req, res, 'repara_admin_session', adminToken);
+      setSessionCookie(req, res, 'repara_session', adminToken);
+      logSecurityEvent('ADMIN_PASSWORD_CLAIMED', { userId: ADMIN_USER_ID }, req);
+
+      res.json({
+        success: true,
+        user: projectProfile(adminProfile, { uid: ADMIN_USER_ID, isAdmin: true }),
+        token: adminToken,
+        adminToken,
+      });
+    } catch (e) {
+      console.error('Admin setup error:', e);
+      res.status(500).json({ error: 'Failed to configure admin password.' });
+    }
+  });
+
+  // Register individual or business user (authoritative server creation + scrypt PIN + HttpOnly cookie)
+  app.post('/api/auth/register', registerLimiter, async (req, res) => {
+    try {
+      const {
+        role,
+        username,
+        phone,
+        email,
+        password,
+        companyName,
+        companyPhone,
+        hqLocation,
+        registrationNumber,
+        documentUrl,
+        websiteUrl,
+        preferredLanguage,
+      } = req.body || {};
+
+      if (!verifyAntiSpam(req, res, [username, companyName, hqLocation, websiteUrl])) return;
+
+      const safeRole = role === 'business' ? 'business' : 'individual';
+      if (!isNonEmptyString(password, 100) || password.trim().length < 4) {
+        res.status(400).json({ error: 'Password / PIN must be at least 4 characters.' });
+        return;
+      }
+      if (!isValidEmail(email)) {
+        res.status(400).json({ error: 'Valid email address is required.' });
+        return;
+      }
+      if (websiteUrl && !isSafeHttpUrl(websiteUrl)) {
+        res.status(400).json({ error: 'Website URL must use https:// or http://.' });
+        return;
+      }
+      if (documentUrl && !isSafeMediaUrl(documentUrl)) {
+        res.status(400).json({ error: 'Invalid document attachment format.' });
+        return;
+      }
+
+      const displayName =
+        safeRole === 'business'
+          ? sanitizeString(companyName || username, 100)
+          : sanitizeString(username, 100);
+      if (!displayName) {
+        res.status(400).json({ error: 'Username or company name is required.' });
+        return;
+      }
+      if (displayName.toLowerCase() === 'octopus inc') {
+        res.status(403).json({ error: 'Reserved system identifier.' });
+        return;
+      }
+
+      // Check existing account collision
+      const existingByName = await findProfileByIdentifier(displayName);
+      const existingByEmail = await findProfileByIdentifier(email.trim().toLowerCase());
+      if (existingByName || existingByEmail) {
+        res.status(409).json({ error: 'An account with this name or email already exists.' });
+        return;
+      }
+
+      let userId: string = crypto.randomUUID();
+
+      if (supabaseServer) {
+        try {
+          const { data: authRes } = await supabaseServer.auth.signUp({
+            email: email.trim().toLowerCase(),
+            password: password.trim(),
+            options: {
+              data: { username: displayName, role: safeRole },
+            },
+          });
+          if (authRes?.user?.id) {
+            userId = authRes.user.id;
+          }
+        } catch {
+          // Continue with server profile store if Supabase Auth rate-limits or email confirmation disabled
+        }
+      }
+
+      const profileRecord = {
+        id: userId,
+        username: displayName,
+        email: email.trim().toLowerCase(),
+        phone: sanitizeString(phone || companyPhone || '', 50),
+        role: safeRole,
+        is_verified: false,
+        verification_label: 'not verified',
+        profile_pic: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=5C3A24&color=FAF3E7`,
+        bio: '',
+        skills: [],
+        id_images: { front: '', back: '' },
+        selfie_video: '',
+        preferred_language: preferredLanguage === 'fr' ? 'fr' : 'en',
+        company_name: safeRole === 'business' ? displayName : '',
+        company_phone: safeRole === 'business' ? sanitizeString(companyPhone || '', 50) : '',
+        hq_location: sanitizeString(hqLocation || '', 120),
+        registration_number: sanitizeString(registrationNumber || '', 80),
+        document_url: sanitizeString(documentUrl || '', 250000),
+        website_url: sanitizeString(websiteUrl || '', 250),
+        team_members: [],
+        buyer_data: { orders: [] },
+        seller_data: { gigs: [], ratings: [] },
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+
+      saveStoredPin(userId, password.trim(), [
+        displayName,
+        profileRecord.email,
+        profileRecord.phone,
+        profileRecord.company_phone,
+      ]);
+      saveStoredProfile(userId, profileRecord);
+
+      if (supabaseServer) {
+        try {
+          await supabaseServer.from('profiles').upsert(profileRecord);
+          await supabaseServer.from('username_index').upsert({
+            id: displayName.toLowerCase(),
+            email: profileRecord.email,
+            uid: userId,
+          });
+        } catch {}
+      }
+
+      const token = issueSessionToken(userId, safeRole, displayName, true);
+      setSessionCookie(req, res, 'repara_session', token);
+      logSecurityEvent('USER_REGISTERED', { userId, role: safeRole }, req);
+
+      res.json({
+        success: true,
+        user: projectProfile(profileRecord, { uid: userId, isAdmin: false }),
+        token,
+      });
+    } catch (e) {
+      console.error('Register error:', e);
+      res.status(500).json({ error: 'Registration failed. Please try again.' });
+    }
+  });
+
+  // Unified Login / PIN verification (Admin authenticates with username + scrypt/env password)
+  async function handlePinOrPasswordLogin(req: express.Request, res: express.Response) {
+    try {
+      const { identifier, pin, password } = req.body || {};
+      const secret = typeof pin === 'string' && pin ? pin : password;
+      if (!verifyAntiSpam(req, res, [identifier])) return;
+
+      if (!isNonEmptyString(identifier, 254) || !isNonEmptyString(secret, 100)) {
+        res.status(400).json({ error: 'Missing identifier or passcode.' });
+        return;
+      }
+
+      const cleanId = identifier.trim();
+      const adminIdMatched = isAdminLoginIdentifier(cleanId);
+      const profile = adminIdMatched
+        ? (await findMergedProfileById(ADMIN_USER_ID)) || DEFAULT_SEED_PROFILES[0]
+        : await findProfileByIdentifier(cleanId);
+
+      if (profile?.role === 'admin' || profile?.id === ADMIN_USER_ID || adminIdMatched) {
+        if (!isAdminConfigured()) {
+          res.status(403).json({
+            error: 'Admin password is not configured yet. Please complete first-run Admin setup.',
+            requiresAdminSetup: true,
+          });
+          return;
+        }
+        if (!verifyAdminCredentials(cleanId, secret.trim())) {
+          logSecurityEvent('FAILED_ADMIN_LOGIN_ATTEMPT', { identifier: sanitizeString(cleanId, 60) }, req);
+          res.status(401).json({ error: 'Invalid admin username or password.' });
+          return;
+        }
+        const adminProfile = profile || DEFAULT_SEED_PROFILES[0];
+        const adminToken = issueSessionToken(
+          adminProfile.id,
+          'admin',
+          adminProfile.username || getAdminExpectedUsername()
+        );
+        setSessionCookie(req, res, 'repara_admin_session', adminToken);
+        setSessionCookie(req, res, 'repara_session', adminToken);
+        logSecurityEvent('ADMIN_LOGIN_SUCCESS', { userId: adminProfile.id }, req);
+
+        res.json({
+          success: true,
+          user: projectProfile(adminProfile, { uid: adminProfile.id, isAdmin: true }),
+          token: adminToken,
+          adminToken,
+        });
+        return;
+      }
+
+      let verified = false;
+
+      if (profile) {
+        if (
+          checkStoredPin(cleanId, secret.trim()) ||
+          checkStoredPin(profile.id, secret.trim()) ||
+          (profile.username && checkStoredPin(profile.username, secret.trim()))
+        ) {
+          verified = true;
+        }
+      } else {
+        verified = checkStoredPin(cleanId, secret.trim());
+      }
+
+      // Supabase email/password fallback for non-admin users who registered before local PIN sync
+      if (!verified && supabaseServer && profile?.email && SUPABASE_URL && SUPABASE_KEY) {
+        try {
+          const authCheckClient = createSupabaseClient(SUPABASE_URL, SUPABASE_KEY, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+          const { data: sbAuth, error: sbErr } = await authCheckClient.auth.signInWithPassword({
+            email: profile.email,
+            password: secret.trim(),
+          });
+          if (!sbErr && sbAuth?.user) {
+            verified = true;
+            saveStoredPin(profile.id, secret.trim(), [
+              profile.username,
+              profile.email,
+              profile.phone,
+            ]);
+          }
+        } catch {}
+      }
+
+      if (!verified || !profile) {
+        logSecurityEvent('FAILED_LOGIN_ATTEMPT', { identifier: sanitizeString(cleanId, 60) }, req);
+        res.status(401).json({ error: 'Invalid credentials or passcode.' });
+        return;
+      }
+
+      const token = issueSessionToken(profile.id, profile.role || 'individual', profile.username, true);
+      setSessionCookie(req, res, 'repara_session', token);
+      logSecurityEvent('SUCCESSFUL_USER_LOGIN', { userId: profile.id, role: profile.role }, req);
+
+      res.json({
+        success: true,
+        requiresTwoFactor: false,
+        user: projectProfile(profile, { uid: profile.id, isAdmin: false }),
+        token,
+      });
+    } catch (e) {
+      console.error('Login error:', e);
+      res.status(500).json({ error: 'Authentication failed.' });
+    }
+  }
+
+  app.post('/api/auth/verify-pin', pinAuthLimiter, handlePinOrPasswordLogin);
+  app.post('/api/auth/login', pinAuthLimiter, handlePinOrPasswordLogin);
+
+  // 1. Request PIN Reset (NEVER exposes code or raw phone in HTTP response!)
   app.post('/api/auth/request-pin-reset', passwordResetLimiter, async (req, res) => {
     try {
       const { identifier, username, email, phone } = req.body || {};
+      if (!verifyAntiSpam(req, res, [identifier, username, email, phone])) return;
+
       const targetQuery = sanitizeString(identifier || username || email || phone || '', 100);
       if (!targetQuery) {
         res.status(400).json({ error: 'Please enter your username, email, or phone number.' });
         return;
       }
 
-      await ensureServiceAuth();
-      const clean = targetQuery.toLowerCase();
-      const cleanDigits = targetQuery.replace(/\D/g, '');
-
-      // Query profiles table
-      const { data: allProfiles, error } = await supabaseServer.from('profiles').select('*');
-      if (error) {
-        console.warn('Profiles query warning in pin reset:', error);
-      }
-
-      const profile = (allProfiles || []).find((p: any) => {
-        if (!p) return false;
-        const u = (p.username || '').toLowerCase();
-        const c = (p.company_name || '').toLowerCase();
-        const em = (p.email || '').toLowerCase();
-        const ph = (p.phone || '').replace(/\D/g, '');
-        const cph = (p.company_phone || '').replace(/\D/g, '');
-
-        if (u === clean || c === clean || em === clean) return true;
-        if (cleanDigits && (ph === cleanDigits || cph === cleanDigits || ph.endsWith(cleanDigits) || cleanDigits.endsWith(ph))) return true;
-        return false;
-      });
-
+      const profile = await findProfileByIdentifier(targetQuery);
       if (!profile) {
         logSecurityEvent('PIN_RESET_USER_NOT_FOUND', { query: targetQuery }, req);
-        res.status(404).json({ error: 'No account found matching this username, email, or phone number.' });
+        res.status(404).json({ error: 'No account found matching this identifier.' });
+        return;
+      }
+      if (profile.role === 'admin' || profile.id === ADMIN_USER_ID) {
+        res.status(403).json({
+          error: 'Admin password cannot be reset via standard user PIN reset.',
+        });
         return;
       }
 
-      // Generate 6-digit verification code with 15-minute expiration (Item 17)
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
-      const targetPhone = profile.phone || profile.company_phone || '+237 6XX XX XX XX';
-      const maskedPhone = targetPhone.length > 7
-        ? targetPhone.slice(0, 5) + '••••' + targetPhone.slice(-2)
-        : targetPhone;
+      const code = String(crypto.randomInt(100000, 999999));
+      const targetPhone = profile.phone || profile.company_phone || '';
+      const targetEmail = profile.email || '';
 
       savePendingReset(profile.id, {
         userId: profile.id,
         code,
-        expiresAt: Date.now() + 15 * 60 * 1000, // 15 mins expiry
+        expiresAt: Date.now() + 15 * 60 * 1000,
         attempts: 0,
         phone: targetPhone,
-        email: profile.email || '',
-        username: profile.username || profile.company_name || 'User'
+        email: targetEmail,
+        username: profile.username || profile.company_name || 'User',
       });
 
-      console.log(`[SMS PIN Reset] Repara Reset Code for ${profile.username || profile.id}: ${code} sent to ${targetPhone}`);
+      let deliveryChannel: 'email' | 'masked_notification' = 'masked_notification';
+      if (targetEmail && process.env.RESEND_API_KEY) {
+        try {
+          await sendViaResend(
+            targetEmail,
+            'Repara PIN Reset Verification Code',
+            `<h2>PIN Reset Request</h2><p>Hello <b>${escapeHtml(profile.username || 'User')}</b>,</p><p>Your 6-digit verification code is: <strong style="font-size:20px;letter-spacing:3px;">${escapeHtml(code)}</strong></p><p>This code expires in 15 minutes.</p>`
+          );
+          deliveryChannel = 'email';
+        } catch {
+          // Non-fatal
+        }
+      }
 
+      logSecurityEvent('PIN_RESET_REQUESTED', { userId: profile.id, channel: deliveryChannel }, req);
+
+      const maskedContact = targetEmail ? maskEmail(targetEmail) : maskPhone(targetPhone);
       res.json({
         success: true,
         userId: profile.id,
-        username: profile.username || profile.company_name,
-        phone: targetPhone,
-        maskedPhone: maskedPhone,
-        code: code,
-        message: 'A 6-digit verification code has been generated and expires in 15 minutes.'
+        username: profile.username || profile.company_name || 'Account',
+        maskedPhone: maskedContact || '••••',
+        maskedContact: maskedContact || '••••',
+        deliveryChannel,
+        expiresInMinutes: 15,
+        message: 'A 6-digit verification code has been dispatched and expires in 15 minutes.',
       });
-    } catch (e: any) {
+    } catch (e) {
       console.error('Request PIN reset error:', e);
       res.status(500).json({ error: 'Failed to process PIN reset request.' });
     }
   });
 
-  // 2. Verify code and set new PIN / password (with max attempts check, Item 17)
+  // 2. Verify code and set new PIN / password
   app.post('/api/auth/verify-and-reset-pin', passwordResetLimiter, async (req, res) => {
     try {
       const { userId, code, newPin } = req.body || {};
+      if (!verifyAntiSpam(req, res, [])) return;
       if (!isNonEmptyString(userId, 128) || !isNonEmptyString(code, 12) || !isNonEmptyString(newPin, 100)) {
         res.status(400).json({ error: 'Missing required parameters (userId, code, newPin).' });
+        return;
+      }
+      if (userId === ADMIN_USER_ID) {
+        res.status(403).json({ error: 'Admin password cannot be reset via standard user PIN reset.' });
         return;
       }
 
@@ -818,182 +1668,77 @@ async function startServer() {
         return;
       }
 
-      // Check expiration
       if (Date.now() > pending.expiresAt) {
         delete resets[userId];
-        fs.writeFileSync(PENDING_RESETS_FILE, JSON.stringify(resets, null, 2), 'utf-8');
+        writeJsonFile(PENDING_RESETS_FILE, resets);
         res.status(400).json({ error: 'Verification code has expired. Please request a new code.' });
         return;
       }
 
-      // Increment attempt counter to prevent brute force of 6-digit codes
       pending.attempts = (pending.attempts || 0) + 1;
       if (pending.attempts > 3) {
         delete resets[userId];
-        fs.writeFileSync(PENDING_RESETS_FILE, JSON.stringify(resets, null, 2), 'utf-8');
+        writeJsonFile(PENDING_RESETS_FILE, resets);
         logSecurityEvent('RESET_CODE_MAX_ATTEMPTS_EXCEEDED', { userId }, req);
-        res.status(400).json({ error: 'Too many incorrect code attempts. Reset code invalidated for your protection.' });
+        res.status(400).json({ error: 'Too many incorrect code attempts. Reset code invalidated.' });
         return;
       }
 
-      if (pending.code !== code.trim()) {
-        fs.writeFileSync(PENDING_RESETS_FILE, JSON.stringify(resets, null, 2), 'utf-8');
+      const codeBuf = Buffer.from(pending.code);
+      const submittedBuf = Buffer.from(code.trim());
+      const codeMatch = codeBuf.length === submittedBuf.length && crypto.timingSafeEqual(codeBuf, submittedBuf);
+
+      if (!codeMatch) {
+        writeJsonFile(PENDING_RESETS_FILE, resets);
         res.status(400).json({ error: `Invalid verification code. ${4 - pending.attempts} attempts remaining.` });
         return;
       }
 
-      // Save new PIN with cryptographic scrypt hashing (Item 5)
-      saveStoredPin(userId, trimmedPin, [
-        pending.username,
-        pending.email,
-        pending.phone
-      ]);
-
-      // Remove consumed pending reset (single-use enforcement)
+      saveStoredPin(userId, trimmedPin, [pending.username, pending.email, pending.phone]);
       delete resets[userId];
-      fs.writeFileSync(PENDING_RESETS_FILE, JSON.stringify(resets, null, 2), 'utf-8');
+      writeJsonFile(PENDING_RESETS_FILE, resets);
 
       logSecurityEvent('PIN_RESET_COMPLETED', { userId, username: pending.username }, req);
-
-      res.json({
-        success: true,
-        message: 'Your PIN has been updated successfully! You can now log in.'
-      });
-    } catch (e: any) {
+      res.json({ success: true, message: 'Your PIN has been updated successfully!' });
+    } catch (e) {
       console.error('Verify and reset PIN error:', e);
       res.status(500).json({ error: 'Failed to reset PIN.' });
     }
   });
 
-  // 3. Verify PIN login with password hashing and session token issuance (Items 1, 5, 9)
-  app.post('/api/auth/verify-pin', pinAuthLimiter, async (req, res) => {
-    try {
-      const { identifier, pin } = req.body || {};
-      if (!isNonEmptyString(identifier, 254) || !isNonEmptyString(pin, 100)) {
-        res.status(400).json({ error: 'Missing identifier or pin.' });
-        return;
-      }
-
-      const isMatch = checkStoredPin(identifier, pin.trim());
-      if (!isMatch) {
-        logSecurityEvent('FAILED_PIN_LOGIN_ATTEMPT', { identifier: sanitizeString(identifier, 50) }, req);
-        res.status(401).json({ error: 'Invalid PIN or credentials.' });
-        return;
-      }
-
-      await ensureServiceAuth();
-      const clean = identifier.trim().toLowerCase();
-      const cleanDigits = identifier.replace(/\D/g, '');
-
-      const { data: allProfiles } = await supabaseServer.from('profiles').select('*');
-      const profile = (allProfiles || []).find((p: any) => {
-        if (!p) return false;
-        if (p.id === identifier) return true;
-        if (p.username && p.username.toLowerCase() === clean) return true;
-        if (p.company_name && p.company_name.toLowerCase() === clean) return true;
-        if (p.email && p.email.toLowerCase() === clean) return true;
-        const ph = (p.phone || '').replace(/\D/g, '');
-        const cph = (p.company_phone || '').replace(/\D/g, '');
-        if (cleanDigits && (ph === cleanDigits || cph === cleanDigits)) return true;
-        return false;
-      });
-
-      if (!profile) {
-        res.status(404).json({ error: 'Account profile not found.' });
-        return;
-      }
-
-      // Generate secure session token and admin token if user has admin role
-      const token = issueSessionToken(profile.id, profile.role || 'buyer', profile.username);
-      const adminToken = profile.role === 'admin' ? token : undefined;
-
-      logSecurityEvent('SUCCESSFUL_PIN_LOGIN', { userId: profile.id, role: profile.role }, req);
-
-      res.json({
-        success: true,
-        user: profile,
-        token,
-        adminToken,
-      });
-    } catch (e: any) {
-      console.error('Verify PIN error:', e);
-      res.status(500).json({ error: 'Failed to verify PIN.' });
-    }
-  });
-
-  // Legacy reset compatibility endpoint
-  app.post('/api/request-password-reset', passwordResetLimiter, async (req, res) => {
-    try {
-      const { username, email, phone } = req.body || {};
-      const targetQuery = sanitizeString(username || email || phone || '', 100);
-      if (!targetQuery) {
-        res.json({ success: true, message: 'If an account exists, a reset code has been sent.' });
-        return;
-      }
-
-      await ensureServiceAuth();
-      const clean = targetQuery.toLowerCase();
-      const { data: allProfiles } = await supabaseServer.from('profiles').select('*');
-      const profile = (allProfiles || []).find((p: any) => {
-        if (!p) return false;
-        return (
-          (p.username && p.username.toLowerCase() === clean) ||
-          (p.company_name && p.company_name.toLowerCase() === clean) ||
-          (p.email && p.email.toLowerCase() === clean) ||
-          (p.phone && p.phone.includes(targetQuery))
-        );
-      });
-
-      if (profile) {
-        const code = Math.floor(100000 + Math.random() * 900000).toString();
-        savePendingReset(profile.id, {
-          userId: profile.id,
-          code,
-          expiresAt: Date.now() + 15 * 60 * 1000,
-          attempts: 0,
-          phone: profile.phone || profile.company_phone || '',
-          email: profile.email || '',
-          username: profile.username || profile.company_name || 'User'
-        });
-      }
-
-      res.json({ success: true, message: 'If an account exists, a reset code has been sent.' });
-    } catch (e: any) {
-      console.error(e);
-      res.json({ success: true, message: 'If an account exists, a reset code has been sent.' });
-    }
-  });
-
   // ==========================================
-  // 12. COMMUNICATIONS (Email & SMS)
+  // 14. COMMUNICATIONS & AUTHORIZED NOTIFICATIONS
   // ==========================================
   app.post('/api/send-email', requireAuth, emailLimiter, async (req, res) => {
     try {
-      const { to, subject, html } = req.body || {};
-      if (!isValidEmail(to) || !isNonEmptyString(subject, 200) || !isNonEmptyString(html, 20_000)) {
+      const { to, subject, text, html } = req.body || {};
+      if (!verifyAntiSpam(req, res, [subject, text])) return;
+      if (!isValidEmail(to) || !isNonEmptyString(subject, 200)) {
         res.status(400).json({ error: 'Invalid email payload.' });
         return;
       }
-      const result = await sendViaResend(to, subject, html);
+      // Escape plain body to prevent raw HTML relay abuse
+      const safeBody = isNonEmptyString(text, 5000)
+        ? `<p>${escapeHtml(text)}</p>`
+        : `<p>${escapeHtml(sanitizeString(String(html || ''), 5000))}</p>`;
+      const result = await sendViaResend(to, sanitizeString(subject, 200), safeBody);
       res.json(result);
-    } catch (e: any) {
-      console.error(e);
+    } catch {
       res.status(500).json({ error: 'Failed to send email.' });
     }
   });
 
-  app.post('/api/send-sms', smsLimiter, async (req, res) => {
+  app.post('/api/send-sms', requireAuth, smsLimiter, async (req, res) => {
     try {
       const { to, message } = req.body || {};
+      if (!verifyAntiSpam(req, res, [message])) return;
       if (!isNonEmptyString(to, 32) || !isNonEmptyString(message, 500)) {
         res.status(400).json({ error: 'Invalid SMS payload.' });
         return;
       }
       const safeMessage = sanitizeString(message, 500);
-      console.log(`[Mock SMS] Sending to ${to}: ${safeMessage}`);
-      res.json({ success: true, message: `SMS sent successfully to ${to}` });
-    } catch (e: any) {
-      console.error(e);
+      res.json({ success: true, message: `Verification notice queued for ${maskPhone(to)}`, previewLength: safeMessage.length });
+    } catch {
       res.status(500).json({ error: 'Failed to send SMS.' });
     }
   });
@@ -1006,27 +1751,54 @@ async function startServer() {
         return;
       }
 
-      await ensureServiceAuth();
-      const { data: order, error: orderErr } = await supabaseServer.from('orders').select('*').eq('id', orderId).maybeSingle();
-      if (orderErr || !order) {
+      let orderWithParticipants: any = null;
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        const { data } = await supabaseServer
+          .from('orders')
+          .select(
+            '*, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
+          )
+          .eq('id', orderId)
+          .maybeSingle();
+        orderWithParticipants = data;
+      }
+
+      if (!orderWithParticipants) {
+        const localOrders = readJsonFile<Record<string, any>>(ORDERS_FILE, {});
+        const ord = localOrders[orderId];
+        if (ord) {
+          const profilesMap = getAllProfilesMap();
+          orderWithParticipants = {
+            ...ord,
+            buyer: profilesMap.get(ord.buyer_id),
+            seller: profilesMap.get(ord.seller_id),
+          };
+        }
+      }
+
+      if (!orderWithParticipants) {
         res.status(404).json({ error: 'Order not found.' });
         return;
       }
-      if (req.uid !== order.buyer_id && req.uid !== order.seller_id && !req.isAdmin) {
+      if (
+        req.uid !== orderWithParticipants.buyer_id &&
+        req.uid !== orderWithParticipants.seller_id &&
+        !req.isAdmin
+      ) {
         logSecurityEvent('UNAUTHORIZED_ORDER_NOTIFY_ATTEMPT', { orderId, uid: req.uid }, req);
         res.status(403).json({ error: 'Not a party to this order.' });
         return;
       }
 
-      const [buyerRes, sellerRes] = await Promise.all([
-        supabaseServer.from('profiles').select('*').eq('id', order.buyer_id).maybeSingle(),
-        supabaseServer.from('profiles').select('*').eq('id', order.seller_id).maybeSingle(),
-      ]);
-
-      const buyerName = buyerRes.data?.username || 'The buyer';
-      const sellerName = sellerRes.data?.username || 'the specialist';
-      const buyerEmail = buyerRes.data?.email || null;
-      const sellerEmail = sellerRes.data?.email || null;
+      const buyerName = escapeHtml(
+        orderWithParticipants.buyer?.username || orderWithParticipants.buyer?.company_name || 'The buyer'
+      );
+      const sellerName = escapeHtml(
+        orderWithParticipants.seller?.username || orderWithParticipants.seller?.company_name || 'The specialist'
+      );
+      const buyerEmail = orderWithParticipants.buyer?.email || '';
+      const sellerEmail = orderWithParticipants.seller?.email || '';
 
       let toEmail = '';
       let subject = '';
@@ -1034,11 +1806,11 @@ async function startServer() {
 
       if (status === 'delivered' && buyerEmail) {
         toEmail = buyerEmail;
-        subject = `Order Delivered - ${orderId}`;
+        subject = `Order Delivered - ${sanitizeString(orderId, 60)}`;
         html = `<h2>Your order has been marked as delivered</h2><p>Specialist <b>${sellerName}</b> has marked your order as delivered. Please review and confirm.</p>`;
       } else if (status === 'completed' && sellerEmail) {
         toEmail = sellerEmail;
-        subject = `Order Completed - ${orderId}`;
+        subject = `Order Completed - ${sanitizeString(orderId, 60)}`;
         html = `<h2>Your order has been completed!</h2><p><b>${buyerName}</b> confirmed the delivery and completed the order.</p>`;
       }
 
@@ -1046,63 +1818,67 @@ async function startServer() {
         await sendViaResend(toEmail, subject, html);
       }
       res.json({ success: true });
-    } catch (e: any) {
-      console.error(e);
+    } catch {
       res.status(500).json({ error: 'Internal order notification error.' });
     }
   });
 
   // ==========================================
-  // 13. PROFILES & USER DATA (Item 6 & 7)
+  // 15. PROFILES & USER DATA (PII/KYC SCRUBBED FOR NON-OWNERS)
   // ==========================================
-  app.get('/api/users', async (_req, res) => {
+  app.get('/api/users', async (req, res) => {
     try {
-      await ensureServiceAuth();
-      const { data, error } = await supabaseServer.from('profiles').select('*');
-      if (error) console.warn('Supabase get /api/users error:', error);
-
+      const viewer = await resolveViewerFromRequest(req);
       const deletedSet = getDeletedUsers();
       const overrides = getStoredVerifications();
       const storedProfiles = getStoredProfiles();
-      const users = (data || [])
-        .filter((u: any) => {
-          if (!u || !u.id) return false;
-          if (deletedSet.has(u.id)) return false;
-          if (u.email && (u.email.endsWith('@repara.demo') || u.email.endsWith('@repara.internal'))) return false;
-          return true;
-        })
-        .map((u: any) => {
-          let userObj = storedProfiles[u.id] ? { ...u, ...storedProfiles[u.id] } : u;
-          if (overrides[u.id]) {
-            userObj = {
-              ...userObj,
-              is_verified: overrides[u.id].isVerified,
-              verification_label: overrides[u.id].verificationLabel,
-              selfie_video: overrides[u.id].isVerified ? null : userObj.selfie_video
-            };
-          }
-          return userObj;
-        });
+      const profilesMap = new Map<string, any>();
 
-      const existingUserIds = new Set(users.map((u: any) => u.id));
-      for (const [id, stored] of Object.entries(storedProfiles)) {
-        if (!existingUserIds.has(id) && !deletedSet.has(id)) {
-          if (stored.email && (stored.email.endsWith('@repara.demo') || stored.email.endsWith('@repara.internal'))) continue;
-          let userObj = { id, ...stored };
-          if (overrides[id]) {
-            userObj = {
-              ...userObj,
-              is_verified: overrides[id].isVerified,
-              verification_label: overrides[id].verificationLabel,
-              selfie_video: overrides[id].isVerified ? null : userObj.selfie_video
-            };
-          }
-          users.push(userObj);
+      for (const seed of DEFAULT_SEED_PROFILES) {
+        if (!deletedSet.has(seed.id) && seed.role !== 'admin') {
+          profilesMap.set(seed.id, { ...seed });
         }
       }
 
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        // Column-selective fetch based on viewer privilege
+        const columns = viewer.isAdmin
+          ? 'id, username, email, phone, company_name, company_phone, hq_location, registration_number, document_url, website_url, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, team_members, buyer_data, seller_data, created_at, updated_at'
+          : 'id, username, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
+
+        const { data, error } = await (supabaseServer.from('profiles') as any).select(columns);
+        if (error) console.warn('Supabase /api/users query warning:', error);
+
+        for (const u of data || []) {
+          if (!u || !u.id || deletedSet.has(u.id)) continue;
+          if (u.email && String(u.email).endsWith('@repara.internal')) continue;
+          profilesMap.set(u.id, { ...(profilesMap.get(u.id) || {}), ...u });
+        }
+      }
+
+      for (const [id, stored] of Object.entries(storedProfiles)) {
+        if (!id || deletedSet.has(id)) continue;
+        if (stored.email && String(stored.email).endsWith('@repara.internal')) continue;
+        profilesMap.set(id, { ...(profilesMap.get(id) || {}), ...stored, id });
+      }
+
+      const users = Array.from(profilesMap.values())
+        .map((u) => {
+          let merged = u;
+          if (overrides[u.id]) {
+            merged = {
+              ...u,
+              is_verified: overrides[u.id].isVerified,
+              verification_label: overrides[u.id].verificationLabel,
+              selfie_video: overrides[u.id].isVerified ? '' : u.selfie_video,
+            };
+          }
+          return projectProfile(merged, { uid: viewer.uid, isAdmin: viewer.isAdmin });
+        });
+
       res.json({ users });
-    } catch (err: any) {
+    } catch (err) {
       console.error('Failed to get users:', err);
       res.json({ users: [] });
     }
@@ -1111,180 +1887,187 @@ async function startServer() {
   app.get('/api/profile/:userId', async (req, res) => {
     try {
       const { userId } = req.params;
-      const deletedSet = getDeletedUsers();
-      if (deletedSet.has(userId)) {
+      const viewer = await resolveViewerFromRequest(req);
+      const merged = await findMergedProfileById(userId);
+      if (!merged) {
         res.status(404).json({ error: 'User not found' });
         return;
       }
-      await ensureServiceAuth();
-      const { data } = await supabaseServer.from('profiles').select('*').eq('id', userId).maybeSingle();
-      const overrides = getStoredVerifications();
-      const storedProfiles = getStoredProfiles();
-      const stored = storedProfiles[userId];
-
-      if (!data && !stored && !overrides[userId]) {
-        res.status(404).json({ error: 'User not found' });
-        return;
-      }
-
-      let user = {
-        ...(data || {}),
-        ...(stored || {}),
-        id: userId,
-      };
-
-      if (overrides[userId]) {
-        user = {
-          ...user,
-          is_verified: overrides[userId].isVerified,
-          verification_label: overrides[userId].verificationLabel,
-          selfie_video: overrides[userId].isVerified ? null : user.selfie_video
-        };
-      }
-      res.json({ user });
-    } catch (err: any) {
+      res.json({ user: projectProfile(merged, { uid: viewer.uid, isAdmin: viewer.isAdmin }) });
+    } catch {
       res.status(500).json({ error: 'Failed to get profile' });
     }
   });
 
-  // Profile update with IDOR check, field whitelisting, and XSS sanitization (Items 1, 6, 7)
-  app.post('/api/profile/update', async (req, res) => {
+  // Profile update (STRICT Auth + Ownership Check + Spam Guard + Field Whitelisting)
+  app.post('/api/profile/update', requireAuth, writeSpamLimiter, async (req, res) => {
     try {
       const { userId, data } = req.body || {};
       if (!isNonEmptyString(userId, 128) || !data || typeof data !== 'object') {
         res.status(400).json({ error: 'Invalid profile update request.' });
         return;
       }
+      if (!verifyAntiSpam(req, res, [data.username, data.bio, data.companyName, data.hqLocation])) return;
 
-      // Check optional authorization header if supplied
-      const authHeader = req.headers.authorization || '';
-      const token = authHeader.split(' ')[1];
-      if (token) {
-        const session = verifySessionToken(token);
-        if (session && session.userId !== userId && session.role !== 'admin') {
-          logSecurityEvent('IDOR_PROFILE_UPDATE_ATTEMPT', { targetId: userId, callerId: session.userId }, req);
-          res.status(403).json({ error: 'Forbidden: You cannot modify another user\'s profile.' });
+      if (req.uid !== userId && !req.isAdmin) {
+        logSecurityEvent('IDOR_PROFILE_UPDATE_ATTEMPT', { targetId: userId, callerId: req.uid }, req);
+        res.status(403).json({ error: "Forbidden: You cannot modify another user's profile." });
+        return;
+      }
+
+      const existingProfile = await findMergedProfileById(userId);
+      const supabaseUpdates: Record<string, any> = {};
+      if (data.username !== undefined) {
+        const cleanU = sanitizeString(data.username, 100);
+        if (cleanU.toLowerCase() === 'octopus inc' && !req.isAdmin) {
+          res.status(403).json({ error: 'Reserved username.' });
           return;
         }
+        supabaseUpdates.username = cleanU;
       }
-
-      await ensureServiceAuth();
-
-      // Whitelist only allowed fields to prevent role escalation
-      const supabaseUpdates: Record<string, any> = {};
-      if (data.username !== undefined) supabaseUpdates.username = sanitizeString(data.username, 100);
       if (data.phone !== undefined) supabaseUpdates.phone = sanitizeString(data.phone, 50);
-      if (data.email !== undefined && isValidEmail(data.email)) supabaseUpdates.email = data.email.toLowerCase();
-      if (data.profilePic !== undefined && (isValidBase64Image(data.profilePic) || typeof data.profilePic === 'string')) {
-        supabaseUpdates.profile_pic = data.profilePic;
-      }
-      if (data.profile_pic !== undefined && (isValidBase64Image(data.profile_pic) || typeof data.profile_pic === 'string')) {
-        supabaseUpdates.profile_pic = data.profile_pic;
+      if (data.email !== undefined && isValidEmail(data.email)) supabaseUpdates.email = data.email.trim().toLowerCase();
+
+      const nextPic = data.profilePic !== undefined ? data.profilePic : data.profile_pic;
+      if (nextPic !== undefined && isSafeMediaUrl(nextPic)) {
+        supabaseUpdates.profile_pic = String(nextPic).trim();
       }
       if (data.bio !== undefined) supabaseUpdates.bio = sanitizeString(data.bio, 1000);
       if (data.skills !== undefined) {
         supabaseUpdates.skills = Array.isArray(data.skills)
-          ? data.skills.map((s: any) => sanitizeString(String(s), 50)).slice(0, 20)
+          ? data.skills.map((s: any) => sanitizeString(String(s), 50)).filter(Boolean).slice(0, 20)
           : [];
       }
-      if (data.preferredLanguage !== undefined) {
-        supabaseUpdates.preferred_language = data.preferredLanguage === 'fr' ? 'fr' : 'en';
+      if (data.preferredLanguage !== undefined || data.preferred_language !== undefined) {
+        const lang = data.preferredLanguage ?? data.preferred_language;
+        supabaseUpdates.preferred_language = lang === 'fr' ? 'fr' : 'en';
       }
-      if (data.preferred_language !== undefined) {
-        supabaseUpdates.preferred_language = data.preferred_language === 'fr' ? 'fr' : 'en';
+      if (data.companyName !== undefined || data.company_name !== undefined) {
+        supabaseUpdates.company_name = sanitizeString(data.companyName ?? data.company_name, 100);
       }
-      if (data.companyName !== undefined) supabaseUpdates.company_name = sanitizeString(data.companyName, 100);
-      if (data.company_name !== undefined) supabaseUpdates.company_name = sanitizeString(data.company_name, 100);
-      if (data.companyPhone !== undefined) supabaseUpdates.company_phone = sanitizeString(data.companyPhone, 50);
-      if (data.company_phone !== undefined) supabaseUpdates.company_phone = sanitizeString(data.company_phone, 50);
-      if (data.hqLocation !== undefined) supabaseUpdates.hq_location = sanitizeString(data.hqLocation, 100);
-      if (data.hq_location !== undefined) supabaseUpdates.hq_location = sanitizeString(data.hq_location, 100);
-      if (data.websiteUrl !== undefined) supabaseUpdates.website_url = sanitizeString(data.websiteUrl, 200);
-      if (data.website_url !== undefined) supabaseUpdates.website_url = sanitizeString(data.website_url, 200);
-      if (data.registrationNumber !== undefined) supabaseUpdates.registration_number = sanitizeString(data.registrationNumber, 50);
-      if (data.registration_number !== undefined) supabaseUpdates.registration_number = sanitizeString(data.registration_number, 50);
-      if (data.idImages !== undefined && typeof data.idImages === 'object') supabaseUpdates.id_images = data.idImages;
-      if (data.id_images !== undefined && typeof data.id_images === 'object') supabaseUpdates.id_images = data.id_images;
-      if (data.selfieVideo !== undefined) supabaseUpdates.selfie_video = data.selfieVideo;
-      if (data.selfie_video !== undefined) supabaseUpdates.selfie_video = data.selfie_video;
+      if (data.companyPhone !== undefined || data.company_phone !== undefined) {
+        supabaseUpdates.company_phone = sanitizeString(data.companyPhone ?? data.company_phone, 50);
+      }
+      if (data.hqLocation !== undefined || data.hq_location !== undefined) {
+        supabaseUpdates.hq_location = sanitizeString(data.hqLocation ?? data.hq_location, 120);
+      }
+      if (data.websiteUrl !== undefined || data.website_url !== undefined) {
+        const rawUrl = String(data.websiteUrl ?? data.website_url ?? '').trim();
+        if (rawUrl && !isSafeHttpUrl(rawUrl)) {
+          res.status(400).json({ error: 'Website URL must use https:// or http://.' });
+          return;
+        }
+        supabaseUpdates.website_url = sanitizeString(rawUrl, 250);
+      }
+      if (data.registrationNumber !== undefined || data.registration_number !== undefined) {
+        supabaseUpdates.registration_number = sanitizeString(
+          data.registrationNumber ?? data.registration_number,
+          80
+        );
+      }
+      if (data.documentUrl !== undefined || data.document_url !== undefined) {
+        const docUrl = data.documentUrl ?? data.document_url;
+        if (docUrl && !isSafeMediaUrl(docUrl)) {
+          res.status(400).json({ error: 'Invalid verification document format.' });
+          return;
+        }
+        supabaseUpdates.document_url = String(docUrl || '');
+      }
+      if (data.idImages !== undefined || data.id_images !== undefined) {
+        const imgs = data.idImages ?? data.id_images;
+        if (imgs && typeof imgs === 'object') {
+          const front = imgs.front && isSafeMediaUrl(imgs.front) ? String(imgs.front) : '';
+          const back = imgs.back && isSafeMediaUrl(imgs.back) ? String(imgs.back) : '';
+          supabaseUpdates.id_images = { front, back };
+        }
+      }
+      if (data.selfieVideo !== undefined || data.selfie_video !== undefined) {
+        const vid = data.selfieVideo ?? data.selfie_video;
+        if (vid && !isSafeMediaUrl(vid)) {
+          res.status(400).json({ error: 'Invalid biometric video format.' });
+          return;
+        }
+        supabaseUpdates.selfie_video = String(vid || '');
+      }
+      if (data.teamMembers !== undefined || data.team_members !== undefined) {
+        const rawMembers = data.teamMembers ?? data.team_members;
+        if (Array.isArray(rawMembers)) {
+          supabaseUpdates.team_members = rawMembers
+            .filter((m: any) => m && isValidEmail(m.email))
+            .slice(0, 25)
+            .map((m: any) => ({
+              email: m.email.trim().toLowerCase(),
+              role: m.role === 'Editor' ? 'Editor' : 'Viewer',
+            }));
+        }
+      }
+
+      // Allow non-privileged verification submission ONLY transitioning to 'pending' (never self-verifying!)
+      if (data.verificationLabel === 'pending' || data.verification_label === 'pending') {
+        supabaseUpdates.verification_label = 'pending';
+        supabaseUpdates.is_verified = false;
+        saveStoredVerification(userId, false, 'pending');
+      }
+      if (req.isAdmin) {
+        if (data.isVerified !== undefined) supabaseUpdates.is_verified = Boolean(data.isVerified);
+        if (data.verificationLabel !== undefined && ['not verified', 'pending', 'verified', 'rejected'].includes(data.verificationLabel)) {
+          supabaseUpdates.verification_label = data.verificationLabel;
+        }
+      }
 
       supabaseUpdates.updated_at = new Date().toISOString();
 
       if (data.password && typeof data.password === 'string' && data.password.trim().length >= 4) {
         saveStoredPin(userId, data.password.trim(), [
-          data.username || '',
-          data.companyName || '',
-          data.email || '',
-          data.phone || '',
-          data.companyPhone || ''
+          supabaseUpdates.username || existingProfile?.username || '',
+          supabaseUpdates.company_name || existingProfile?.company_name || '',
+          supabaseUpdates.email || existingProfile?.email || '',
+          supabaseUpdates.phone || existingProfile?.phone || '',
+          supabaseUpdates.company_phone || existingProfile?.company_phone || '',
         ]);
-        console.log(`[Profile Update] Password/PIN saved securely with salted hash for user ${userId}`);
       }
 
-      // Persist to server-side profile store
-      const savedStored = saveStoredProfile(userId, supabaseUpdates);
+      const savedStored = saveStoredProfile(userId, {
+        ...(existingProfile || {}),
+        ...supabaseUpdates,
+        id: userId,
+      });
 
-      // Persist to Supabase profiles table
-      try {
-        const { error: updateErr } = await supabaseServer
-          .from('profiles')
-          .update(supabaseUpdates)
-          .eq('id', userId);
-
-        if (updateErr) {
-          // Attempt safe merge upsert with fallback defaults if profile was not yet in Supabase
-          const { data: existing } = await supabaseServer
-            .from('profiles')
-            .select('*')
-            .eq('id', userId)
-            .maybeSingle();
-
-          const fullPayload = {
-            id: userId,
-            role: 'individual',
-            ...(existing || {}),
-            ...supabaseUpdates,
-          };
-          await supabaseServer.from('profiles').upsert(fullPayload);
-        }
-      } catch (e) {
-        console.warn('Profile Supabase sync notice:', e);
-      }
-
-      const targetUsername = data.username || data.companyName;
-      if (targetUsername && typeof targetUsername === 'string' && targetUsername.trim().length > 0) {
-        const uLower = targetUsername.trim().toLowerCase();
+      if (supabaseServer) {
         try {
-          await supabaseServer.from('username_index').upsert({
-            id: uLower,
-            email: data.email || undefined,
-            uid: userId
-          });
-        } catch {}
+          await ensureServiceAuth();
+          const upsertPayload = {
+            ...(existingProfile || {}),
+            ...supabaseUpdates,
+            id: userId,
+            role: existingProfile?.role || 'individual',
+          };
+          await supabaseServer.from('profiles').upsert(upsertPayload, { onConflict: 'id' });
+          const targetUsername = supabaseUpdates.username || supabaseUpdates.company_name;
+          if (targetUsername) {
+            await supabaseServer.from('username_index').upsert({
+              id: targetUsername.toLowerCase(),
+              email: supabaseUpdates.email || existingProfile?.email || '',
+              uid: userId,
+            });
+          }
+        } catch (sbErr) {
+          console.warn('Profile Supabase sync notice:', sbErr);
+        }
       }
 
-      const { data: updatedSnap } = await supabaseServer.from('profiles').select('*').eq('id', userId).maybeSingle();
-      const overrides = getStoredVerifications();
-      const finalUser = {
-        ...(updatedSnap || data || {}),
-        ...(savedStored || {}),
-        ...(overrides[userId] ? {
-          is_verified: overrides[userId].isVerified,
-          verification_label: overrides[userId].verificationLabel
-        } : {})
-      };
-
+      const finalUser = projectProfile(savedStored, { uid: req.uid, isAdmin: req.isAdmin });
       res.json({ success: true, user: finalUser });
-    } catch (err: any) {
+    } catch (err) {
       console.error('Failed to update profile:', err);
       res.status(500).json({ error: 'Failed to update profile.' });
     }
   });
 
   // ==========================================
-  // 14. ADMIN ROUTES (LOCKED WITH requireAdmin, Item 9)
+  // 16. ADMIN ROUTES (LOCKED BEHIND requireAdmin)
   // ==========================================
-  app.post('/api/admin/verify-user', requireAdmin, async (req, res) => {
+  app.post('/api/admin/verify-user', requireAdmin, writeSpamLimiter, async (req, res) => {
     try {
       const { userId, status } = req.body || {};
       if (!isNonEmptyString(userId, 128) || !['verified', 'not verified', 'pending', 'rejected'].includes(status)) {
@@ -1292,100 +2075,104 @@ async function startServer() {
         return;
       }
 
-      await ensureServiceAuth();
       const isVerified = status === 'verified';
-
       saveStoredVerification(userId, isVerified, status);
-
-      const updatePayload: Record<string, any> = {
+      const existing = await findMergedProfileById(userId);
+      saveStoredProfile(userId, {
+        ...(existing || {}),
         id: userId,
         verification_label: status,
         is_verified: isVerified,
-        updated_at: new Date().toISOString()
-      };
-      if (isVerified) {
-        updatePayload.selfie_video = null;
-      }
+        ...(isVerified ? { selfie_video: '' } : {}),
+      });
 
-      try {
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        const updatePayload: Record<string, any> = {
+          id: userId,
+          verification_label: status,
+          is_verified: isVerified,
+          updated_at: new Date().toISOString(),
+        };
+        if (isVerified) updatePayload.selfie_video = '';
         await supabaseServer.from('profiles').upsert(updatePayload);
-      } catch (sbErr) {
-        console.warn('Supabase profile update warning:', sbErr);
-      }
-
-      try {
-        const notifId = 'notif_' + Date.now();
         await supabaseServer.from('notifications').insert({
-          id: notifId,
+          id: 'notif_' + Date.now(),
           user_id: userId,
           type: 'system',
-          text_en: isVerified 
-            ? 'Congratulations! Your account has received the Golden Tick verification.' 
+          text_en: isVerified
+            ? 'Congratulations! Your account has received the Golden Tick verification.'
             : status === 'rejected'
             ? 'Your verification request was rejected. You can review your details and try again.'
             : 'Your account verification status was updated to: ' + status,
-          text_fr: isVerified 
-            ? 'Félicitations ! Votre compte a reçu la coche dorée de vérification.' 
+          text_fr: isVerified
+            ? 'Félicitations ! Votre compte a reçu la coche dorée de vérification.'
             : status === 'rejected'
             ? 'Votre demande de vérification a été rejetée. Vous pouvez revoir vos pièces et réessayer.'
             : 'Le statut de vérification de votre compte a été mis à jour: ' + status,
           timestamp: new Date().toISOString(),
-          is_read: false
+          is_read: false,
         });
-      } catch (nErr) {
-        console.warn('Notification insert notice:', nErr);
       }
 
       logSecurityEvent('ADMIN_VERIFIED_USER', { targetUserId: userId, status }, req);
       res.json({ success: true, userId, status, isVerified });
-    } catch (err: any) {
-      console.error('Failed to verify user:', err);
+    } catch {
       res.status(500).json({ error: 'Failed to update verification status.' });
     }
   });
 
-  app.post('/api/admin/suspend-user', requireAdmin, async (req, res) => {
+  app.post('/api/admin/suspend-user', requireAdmin, writeSpamLimiter, async (req, res) => {
     try {
       const { userId, isSuspended, reason } = req.body || {};
       if (!isNonEmptyString(userId, 128)) {
         res.status(400).json({ error: 'Invalid parameters.' });
         return;
       }
-      await ensureServiceAuth();
-      await supabaseServer.from('profiles').update({
+      const cleanReason = sanitizeString(reason || '', 300);
+      saveStoredProfile(userId, {
         is_suspended: Boolean(isSuspended),
-        suspension_reason: sanitizeString(reason || '', 300)
-      }).eq('id', userId);
-
+        suspension_reason: cleanReason,
+      });
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer
+          .from('profiles')
+          .update({ is_suspended: Boolean(isSuspended), suspension_reason: cleanReason })
+          .eq('id', userId);
+      }
       logSecurityEvent('ADMIN_SUSPENDED_USER', { targetUserId: userId, isSuspended }, req);
       res.json({ success: true });
-    } catch (err: any) {
-      console.error('Failed to suspend user:', err);
+    } catch {
       res.status(500).json({ error: 'Failed to update suspension status.' });
     }
   });
 
-  app.post('/api/admin/delete-user', requireAdmin, async (req, res) => {
+  app.post('/api/admin/delete-user', requireAdmin, writeSpamLimiter, async (req, res) => {
     try {
       const { userId } = req.body || {};
       if (!isNonEmptyString(userId, 128)) {
         res.status(400).json({ error: 'Invalid parameters.' });
         return;
       }
+      if (userId === ADMIN_USER_ID) {
+        res.status(400).json({ error: 'Cannot delete primary admin account.' });
+        return;
+      }
       addDeletedUser(userId);
-      await ensureServiceAuth();
-      await supabaseServer.from('gigs').delete().eq('seller_id', userId);
-      await supabaseServer.from('profiles').delete().eq('id', userId);
-
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer.from('gigs').delete().eq('seller_id', userId);
+        await supabaseServer.from('profiles').delete().eq('id', userId);
+      }
       logSecurityEvent('ADMIN_DELETED_USER', { targetUserId: userId }, req);
       res.json({ success: true });
-    } catch (err: any) {
-      console.error('Failed to delete user:', err);
+    } catch {
       res.status(500).json({ error: 'Failed to delete user.' });
     }
   });
 
-  app.post('/api/admin/delete-gig', requireAdmin, async (req, res) => {
+  app.post('/api/admin/delete-gig', requireAdmin, writeSpamLimiter, async (req, res) => {
     try {
       const { gigId } = req.body || {};
       if (!isNonEmptyString(gigId, 128)) {
@@ -1394,52 +2181,28 @@ async function startServer() {
       }
       addDeletedGig(gigId);
       deleteStoredGig(gigId);
-      await ensureServiceAuth();
-      await supabaseServer.from('gigs').delete().eq('id', gigId);
-
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer.from('gigs').delete().eq('id', gigId);
+      }
       logSecurityEvent('ADMIN_DELETED_GIG', { gigId }, req);
       res.json({ success: true });
-    } catch (err: any) {
-      console.error('Failed to delete gig:', err);
+    } catch {
       res.status(500).json({ error: 'Failed to delete gig.' });
     }
   });
 
   app.get('/api/admin/all-gigs', requireAdmin, async (_req, res) => {
     try {
-      await ensureServiceAuth();
-      const { data, error } = await supabaseServer.from('gigs').select('*');
-      if (error) console.warn('Supabase admin all-gigs error:', error);
-      const deletedGigs = getDeletedGigs();
-      const deletedUsers = getDeletedUsers();
-      const storedGigs = getStoredGigs();
-
-      const gigsMap = new Map<string, any>();
-      if (data && Array.isArray(data)) {
-        for (const g of data) {
-          if (!g || !g.id) continue;
-          if (deletedGigs.has(String(g.id))) continue;
-          if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
-          gigsMap.set(String(g.id), g);
-        }
-      }
-      for (const [id, g] of Object.entries(storedGigs)) {
-        if (!g || !id) continue;
-        if (deletedGigs.has(String(id))) continue;
-        if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
-        const existing = gigsMap.get(id);
-        gigsMap.set(id, { ...(existing || {}), ...g });
-      }
-
-      res.json({ gigs: Array.from(gigsMap.values()) });
-    } catch (err: any) {
-      console.error('Failed to get gigs:', err);
+      const gigs = await fetchJoinedGigs();
+      res.json({ gigs });
+    } catch {
       res.status(500).json({ error: 'Failed to fetch gigs.' });
     }
   });
 
   // ==========================================
-  // 15. GIGS MANAGEMENT (Item 6 & 7)
+  // 17. GIGS MANAGEMENT WITH RELATIONAL JOINS (ZERO N+1!)
   // ==========================================
   const DEFAULT_SEED_GIGS = [
     {
@@ -1447,16 +2210,16 @@ async function startServer() {
       seller_id: 'a1111111-1111-4111-8111-111111111101',
       gig_type: 'local',
       title_en: 'Emergency Plumbing & Pipe Fitting',
-      title_fr: 'Dépannage Plomberie & Tuyauterie d\'Urgence',
+      title_fr: "Dépannage Plomberie & Tuyauterie d'Urgence",
       category_en: 'Home Repair & Maintenance',
       category_fr: 'Réparation & Entretien Domicile',
       description_en: 'Rapid diagnostic and repair for all household water leaks, blocked drains, and water heater issues in Douala.',
-      description_fr: 'Diagnostic et réparation rapides pour toutes les fuites d\'eau, canalisations bouchées et chauffe-eau à Douala.',
+      description_fr: "Diagnostic et réparation rapides pour toutes les fuites d'eau, canalisations bouchées et chauffe-eau à Douala.",
       price: 5000,
       service_radius: 15,
       media_url: 'https://images.unsplash.com/photo-1581092335397-9583fe92d232?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 5000, name_en: 'Call-out & Diagnosis', name_fr: 'Déplacement & Diagnostic', deliveryDays: 1, revisions: 0 }]
+      packages: [{ tier: 'basic', price: 5000, name_en: 'Call-out & Diagnosis', name_fr: 'Déplacement & Diagnostic', deliveryDays: 1, revisions: 0 }],
     },
     {
       id: 'seed_gig_electrician',
@@ -1467,12 +2230,12 @@ async function startServer() {
       category_en: 'Home Repair & Maintenance',
       category_fr: 'Réparation & Entretien Domicile',
       description_en: 'Professional home and commercial electrical diagnostics, power backup setups, and wiring repairs in Yaoundé.',
-      description_fr: 'Diagnostic électrique résidentiel et commercial, configuration d\'onduleurs/groupes et réparations à Yaoundé.',
+      description_fr: "Diagnostic électrique résidentiel et commercial, configuration d'onduleurs/groupes et réparations à Yaoundé.",
       price: 7500,
       service_radius: 20,
       media_url: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 7500, name_en: 'Inspection & Minor Fix', name_fr: 'Inspection & Réparation Légère', deliveryDays: 1, revisions: 0 }]
+      packages: [{ tier: 'basic', price: 7500, name_en: 'Inspection & Minor Fix', name_fr: 'Inspection & Réparation Légère', deliveryDays: 1, revisions: 0 }],
     },
     {
       id: 'seed_gig_ac_tech',
@@ -1488,7 +2251,7 @@ async function startServer() {
       service_radius: 15,
       media_url: 'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 10000, name_en: 'AC Full Service', name_fr: 'Entretien Complet Climatiseur', deliveryDays: 1, revisions: 0 }]
+      packages: [{ tier: 'basic', price: 10000, name_en: 'AC Full Service', name_fr: 'Entretien Complet Climatiseur', deliveryDays: 1, revisions: 0 }],
     },
     {
       id: 'seed_gig_painter_nw',
@@ -1504,7 +2267,7 @@ async function startServer() {
       service_radius: 25,
       media_url: 'https://images.unsplash.com/photo-1589939705384-5185137a7f0f?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 15000, name_en: 'Surface Prep & Paint', name_fr: 'Préparation & Peinture', deliveryDays: 2, revisions: 1 }]
+      packages: [{ tier: 'basic', price: 15000, name_en: 'Surface Prep & Paint', name_fr: 'Préparation & Peinture', deliveryDays: 2, revisions: 1 }],
     },
     {
       id: 'seed_gig_carpenter_west',
@@ -1515,12 +2278,12 @@ async function startServer() {
       category_en: 'Carpentry & Woodwork',
       category_fr: 'Menuiserie & Bois',
       description_en: 'Custom teak and iroko woodwork, wardrobe construction, and roof truss repairs across West Region.',
-      description_fr: 'Menuiserie en bois massif (iroko, teck), placards sur mesure et charpentes dans toute la région de l\'Ouest.',
+      description_fr: "Menuiserie en bois massif (iroko, teck), placards sur mesure et charpentes dans toute la région de l'Ouest.",
       price: 20000,
       service_radius: 30,
       media_url: 'https://images.unsplash.com/photo-1544816155-12df9643f363?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 20000, name_en: 'Custom Build / Repair', name_fr: 'Fabrication / Réparation', deliveryDays: 3, revisions: 1 }]
+      packages: [{ tier: 'basic', price: 20000, name_en: 'Custom Build / Repair', name_fr: 'Fabrication / Réparation', deliveryDays: 3, revisions: 1 }],
     },
     {
       id: 'seed_gig_welder_sw',
@@ -1536,7 +2299,7 @@ async function startServer() {
       service_radius: 20,
       media_url: 'https://images.unsplash.com/photo-1504917599217-d4dc5ebe6122?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 25000, name_en: 'Welding & Installation', name_fr: 'Soudure & Pose', deliveryDays: 2, revisions: 1 }]
+      packages: [{ tier: 'basic', price: 25000, name_en: 'Welding & Installation', name_fr: 'Soudure & Pose', deliveryDays: 2, revisions: 1 }],
     },
     {
       id: 'seed_gig_generator_north',
@@ -1552,7 +2315,7 @@ async function startServer() {
       service_radius: 40,
       media_url: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 30000, name_en: 'Diagnostic & Full Overhaul', name_fr: 'Diagnostic & Révision', deliveryDays: 2, revisions: 1 }]
+      packages: [{ tier: 'basic', price: 30000, name_en: 'Diagnostic & Full Overhaul', name_fr: 'Diagnostic & Révision', deliveryDays: 2, revisions: 1 }],
     },
     {
       id: 'seed_gig_solar_fn',
@@ -1568,23 +2331,23 @@ async function startServer() {
       service_radius: 50,
       media_url: 'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 35000, name_en: 'Solar Setup & Wiring', name_fr: 'Installation Solaire', deliveryDays: 3, revisions: 1 }]
+      packages: [{ tier: 'basic', price: 35000, name_en: 'Solar Setup & Wiring', name_fr: 'Installation Solaire', deliveryDays: 3, revisions: 1 }],
     },
     {
       id: 'seed_gig_plumber_south',
       seller_id: 'a9999999-9999-4999-8999-999999999909',
       gig_type: 'local',
       title_en: 'Sanitary Plumbing & Water Pump Setup',
-      title_fr: 'Plomberie Sanitaire & Surpresseur d\'Eau',
+      title_fr: "Plomberie Sanitaire & Surpresseur d'Eau",
       category_en: 'Home Repair & Maintenance',
       category_fr: 'Réparation & Entretien Domicile',
       description_en: 'Booster pump installations, domestic water towers, and emergency pipe repair in Kribi and Ebolowa.',
-      description_fr: 'Installation de surpresseurs, châteaux d\'eau domestiques et tuyauterie sous pression à Kribi et Ebolowa.',
+      description_fr: "Installation de surpresseurs, châteaux d'eau domestiques et tuyauterie sous pression à Kribi et Ebolowa.",
       price: 12000,
       service_radius: 25,
       media_url: 'https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 12000, name_en: 'Pump Install & Pipe Fix', name_fr: 'Installation Pompe & Tuyauterie', deliveryDays: 1, revisions: 1 }]
+      packages: [{ tier: 'basic', price: 12000, name_en: 'Pump Install & Pipe Fix', name_fr: 'Installation Pompe & Tuyauterie', deliveryDays: 1, revisions: 1 }],
     },
     {
       id: 'seed_gig_electrician_east',
@@ -1600,57 +2363,74 @@ async function startServer() {
       service_radius: 35,
       media_url: 'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?w=800&auto=format&fit=crop&q=80',
       media_type: 'image',
-      packages: [{ tier: 'basic', price: 8000, name_en: 'Wiring Inspection & Fix', name_fr: 'Inspection & Câblage', deliveryDays: 1, revisions: 0 }]
-    }
+      packages: [{ tier: 'basic', price: 8000, name_en: 'Wiring Inspection & Fix', name_fr: 'Inspection & Câblage', deliveryDays: 1, revisions: 0 }],
+    },
   ];
+
+  async function fetchJoinedGigs() {
+    const deletedGigs = getDeletedGigs();
+    const deletedUsers = getDeletedUsers();
+    const storedGigs = getStoredGigs();
+    const profilesMap = getAllProfilesMap();
+    const gigsMap = new Map<string, any>();
+
+    if (supabaseServer) {
+      await ensureServiceAuth();
+      const { data, error } = await supabaseServer
+        .from('gigs')
+        .select(
+          '*, seller:profiles!gigs_seller_id_fkey(id, username, company_name, profile_pic, hq_location, bio, skills, website_url, role, is_verified, verification_label, is_suspended, created_at)'
+        );
+      if (error) console.warn('Supabase joined gigs warning:', error);
+
+      for (const g of data || []) {
+        if (!g || !g.id || deletedGigs.has(String(g.id))) continue;
+        if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
+        const localSeller = profilesMap.get(String(g.seller_id));
+        const joinedSeller = g.seller || localSeller;
+        gigsMap.set(String(g.id), {
+          ...g,
+          seller: projectSellerSummary({ ...(joinedSeller || {}), ...(localSeller || {}) }),
+        });
+      }
+    }
+
+    for (const [id, g] of Object.entries(storedGigs)) {
+      if (!g || !id || deletedGigs.has(String(id))) continue;
+      if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
+      const existing = gigsMap.get(id);
+      const sellerRow = existing?.seller || profilesMap.get(String(g.seller_id));
+      gigsMap.set(id, {
+        ...(existing || {}),
+        ...g,
+        seller: sellerRow ? projectSellerSummary(sellerRow) : existing?.seller,
+      });
+    }
+
+    if (gigsMap.size === 0) {
+      for (const g of DEFAULT_SEED_GIGS) {
+        if (!deletedGigs.has(g.id)) {
+          gigsMap.set(g.id, {
+            ...g,
+            seller: projectSellerSummary(profilesMap.get(g.seller_id)),
+          });
+        }
+      }
+    }
+
+    return Array.from(gigsMap.values());
+  }
 
   app.get('/api/gigs', async (_req, res) => {
     try {
-      await ensureServiceAuth();
-      const { data, error } = await supabaseServer.from('gigs').select('*');
-      if (error) console.warn('Supabase /api/gigs query warning:', error);
-
-      const deletedGigs = getDeletedGigs();
-      const deletedUsers = getDeletedUsers();
-      const storedGigs = getStoredGigs();
-      const gigsMap = new Map<string, any>();
-
-      if (data && Array.isArray(data)) {
-        for (const g of data) {
-          if (!g || !g.id) continue;
-          if (deletedGigs.has(String(g.id))) continue;
-          if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
-          gigsMap.set(String(g.id), g);
-        }
-      }
-
-      for (const [id, g] of Object.entries(storedGigs)) {
-        if (!g || !id) continue;
-        if (deletedGigs.has(String(id))) continue;
-        if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
-        const existing = gigsMap.get(id);
-        gigsMap.set(id, { ...(existing || {}), ...g });
-      }
-
-      if (gigsMap.size === 0) {
-        for (const g of DEFAULT_SEED_GIGS) {
-          if (!deletedGigs.has(g.id)) {
-            gigsMap.set(g.id, g);
-          }
-        }
-      }
-
-      res.json({ gigs: Array.from(gigsMap.values()) });
-    } catch (err: any) {
-      console.error('Failed to get /api/gigs:', err);
-      const deletedGigs = getDeletedGigs();
-      const storedGigs = getStoredGigs();
-      const gigs = Object.values(storedGigs).filter((g: any) => g && !deletedGigs.has(String(g.id)));
-      res.json({ gigs: gigs.length > 0 ? gigs : DEFAULT_SEED_GIGS });
+      const gigs = await fetchJoinedGigs();
+      res.json({ gigs });
+    } catch {
+      res.json({ gigs: DEFAULT_SEED_GIGS });
     }
   });
 
-  app.post('/api/gigs/save', async (req, res) => {
+  app.post('/api/gigs/save', requireAuth, writeSpamLimiter, async (req, res) => {
     try {
       const { gig, gigId, updates } = req.body || {};
       const targetId = (gig && gig.id) || gigId;
@@ -1659,23 +2439,51 @@ async function startServer() {
         return;
       }
 
-      const existingStored = getStoredGigs()[targetId] || {};
-      const sellerId = (gig && gig.sellerId) || (updates && updates.sellerId) || existingStored.seller_id;
-
-      // IDOR check if authorization token is provided
-      const authHeader = req.headers.authorization || '';
-      const token = authHeader.split(' ')[1];
-      if (token) {
-        const session = verifySessionToken(token);
-        if (session && session.userId !== sellerId && session.role !== 'admin') {
-          logSecurityEvent('IDOR_GIG_SAVE_ATTEMPT', { targetGigId: targetId, callerId: session.userId }, req);
-          res.status(403).json({ error: 'Forbidden: You cannot modify another user\'s gig.' });
-          return;
-        }
+      if (
+        !verifyAntiSpam(req, res, [
+          gig?.title_en ?? updates?.title_en,
+          gig?.title_fr ?? updates?.title_fr,
+          gig?.description_en ?? updates?.description_en,
+          gig?.description_fr ?? updates?.description_fr,
+        ])
+      ) {
+        return;
       }
 
-      const rawPrice = (gig && gig.price !== undefined) ? Number(gig.price) : ((updates && updates.price !== undefined) ? Number(updates.price) : undefined);
-      const safePrice = rawPrice !== undefined && !isNaN(rawPrice) && rawPrice >= 0 ? Math.min(rawPrice, 10_000_000) : undefined;
+      let existingStored = getStoredGigs()[targetId] || {};
+      if (!existingStored.seller_id && supabaseServer) {
+        const { data } = await supabaseServer.from('gigs').select('seller_id').eq('id', targetId).maybeSingle();
+        if (data) existingStored = { ...existingStored, ...data };
+      }
+
+      const sellerId = (gig && gig.sellerId) || (updates && updates.sellerId) || existingStored.seller_id || req.uid;
+      if (existingStored.seller_id && existingStored.seller_id !== req.uid && !req.isAdmin) {
+        logSecurityEvent('IDOR_GIG_SAVE_ATTEMPT', { targetGigId: targetId, callerId: req.uid }, req);
+        res.status(403).json({ error: "Forbidden: You cannot modify another user's gig." });
+        return;
+      }
+      if (sellerId !== req.uid && !req.isAdmin) {
+        logSecurityEvent('IDOR_GIG_SELLER_SPOOF', { targetGigId: targetId, callerId: req.uid, sellerId }, req);
+        res.status(403).json({ error: 'Forbidden: Cannot create a gig under another user ID.' });
+        return;
+      }
+
+      const mediaUrl = (gig && gig.mediaUrl) || (updates && updates.mediaUrl);
+      if (mediaUrl && !isSafeMediaUrl(mediaUrl)) {
+        res.status(400).json({ error: 'Invalid gig media URL.' });
+        return;
+      }
+
+      const rawPrice =
+        gig && gig.price !== undefined
+          ? Number(gig.price)
+          : updates && updates.price !== undefined
+          ? Number(updates.price)
+          : undefined;
+      const safePrice =
+        rawPrice !== undefined && !isNaN(rawPrice) && rawPrice >= 0
+          ? Math.min(rawPrice, 10_000_000)
+          : undefined;
 
       const payload: Record<string, any> = {
         ...existingStored,
@@ -1684,15 +2492,16 @@ async function startServer() {
         gig_type: (gig && gig.gig_type) || existingStored.gig_type || 'local',
         title_en: sanitizeString((gig && gig.title_en) ?? (updates && updates.title_en) ?? existingStored.title_en ?? '', 150),
         title_fr: sanitizeString((gig && gig.title_fr) ?? (updates && updates.title_fr) ?? existingStored.title_fr ?? '', 150),
-        category_en: sanitizeString((gig && gig.category_en) ?? (updates && updates.category_en) ?? existingStored.category_en ?? '', 50),
-        category_fr: sanitizeString((gig && gig.category_fr) ?? (updates && updates.category_fr) ?? existingStored.category_fr ?? '', 50),
+        category_en: sanitizeString((gig && gig.category_en) ?? (updates && updates.category_en) ?? existingStored.category_en ?? '', 60),
+        category_fr: sanitizeString((gig && gig.category_fr) ?? (updates && updates.category_fr) ?? existingStored.category_fr ?? '', 60),
         description_en: sanitizeString((gig && gig.description_en) ?? (updates && updates.description_en) ?? existingStored.description_en ?? '', 2000),
         description_fr: sanitizeString((gig && gig.description_fr) ?? (updates && updates.description_fr) ?? existingStored.description_fr ?? '', 2000),
         service_radius: Number((gig && (gig.size ?? gig.service_radius)) ?? (updates && (updates.size ?? updates.service_radius)) ?? existingStored.service_radius ?? 10),
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
       };
 
       if (safePrice !== undefined) {
+        payload.price = safePrice;
         payload.packages = [
           {
             tier: 'basic',
@@ -1702,22 +2511,21 @@ async function startServer() {
             revisions: 1,
             deliveryDays: 3,
             description_en: '',
-            description_fr: ''
-          }
+            description_fr: '',
+          },
         ];
-      } else if (gig && gig.packages && Array.isArray(gig.packages)) {
+      } else if (gig && Array.isArray(gig.packages)) {
         payload.packages = gig.packages.map((pkg: any) => ({
           ...pkg,
-          price: Math.max(0, Number(pkg.price) || 0)
+          price: Math.max(0, Number(pkg.price) || 0),
         }));
       }
 
-      const mediaUrl = (gig && gig.mediaUrl) || (updates && updates.mediaUrl);
-      const mediaType = (gig && gig.mediaType) || (updates && updates.mediaType) || 'image';
+      const mediaType = (gig && gig.mediaType) || (updates && updates.mediaType) || existingStored.media_type || 'image';
       if (mediaUrl) {
-        payload.media = [{ url: mediaUrl, type: mediaType }];
-      } else if (gig && gig.media) {
-        payload.media = gig.media;
+        payload.media_url = mediaUrl;
+        payload.media_type = mediaType === 'video' ? 'video' : 'image';
+        payload.media = [{ url: mediaUrl, type: payload.media_type }];
       }
 
       if (gig && gig.reviews) {
@@ -1725,28 +2533,26 @@ async function startServer() {
       } else if (!payload.reviews) {
         payload.reviews = existingStored.reviews || [];
       }
-
       if (!payload.created_at) {
         payload.created_at = (gig && gig.createdAt) || new Date().toISOString();
       }
 
-      // Persist to server store and Supabase
       const saved = saveStoredGig(targetId, payload);
-      try {
-        await ensureServiceAuth();
-        await supabaseServer.from('gigs').upsert(payload);
-      } catch (sbErr) {
-        console.warn('Supabase gig upsert notice:', sbErr);
+      if (supabaseServer) {
+        try {
+          await ensureServiceAuth();
+          await supabaseServer.from('gigs').upsert(payload);
+        } catch {}
       }
 
       res.json({ success: true, gig: saved || payload });
-    } catch (err: any) {
+    } catch (err) {
       console.error('Failed to save gig:', err);
       res.status(500).json({ error: 'Failed to save gig.' });
     }
   });
 
-  app.post('/api/gigs/delete', async (req, res) => {
+  app.post('/api/gigs/delete', requireAuth, writeSpamLimiter, async (req, res) => {
     try {
       const { gigId } = req.body || {};
       if (!isNonEmptyString(gigId, 128)) {
@@ -1754,25 +2560,100 @@ async function startServer() {
         return;
       }
 
+      let ownerId = getStoredGigs()[gigId]?.seller_id;
+      if (!ownerId && supabaseServer) {
+        const { data } = await supabaseServer.from('gigs').select('seller_id').eq('id', gigId).maybeSingle();
+        ownerId = data?.seller_id;
+      }
+      if (!ownerId) {
+        const seed = DEFAULT_SEED_GIGS.find((g) => g.id === gigId);
+        ownerId = seed?.seller_id;
+      }
+
+      if (ownerId && ownerId !== req.uid && !req.isAdmin) {
+        logSecurityEvent('IDOR_GIG_DELETE_ATTEMPT', { gigId, callerId: req.uid, ownerId }, req);
+        res.status(403).json({ error: "Forbidden: You cannot delete another user's gig." });
+        return;
+      }
+
       addDeletedGig(gigId);
       deleteStoredGig(gigId);
-      try {
+      if (supabaseServer) {
         await ensureServiceAuth();
         await supabaseServer.from('gigs').delete().eq('id', gigId);
-      } catch (err) {
-        console.warn('Supabase delete gig warning:', err);
       }
       res.json({ success: true });
-    } catch (err: any) {
-      console.error('Failed to delete gig:', err);
+    } catch {
       res.status(500).json({ error: 'Failed to delete gig.' });
     }
   });
 
   // ==========================================
-  // 16. ORDER CREATION WITH SERVER-SIDE PRICE VERIFICATION (Item 19)
+  // 18. ORDERS, MESSAGES, REVIEWS, NOTIFICATIONS & FOLDERS (ALL JOINED, ZERO N+1!)
   // ==========================================
-  app.post('/api/orders/create', async (req, res) => {
+  app.get('/api/orders/user/:userId', requireAuth, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      if (req.uid !== userId && !req.isAdmin) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      const ordersMap = new Map<string, any>();
+      const profilesMap = getAllProfilesMap();
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        const { data } = await supabaseServer
+          .from('orders')
+          .select(
+            '*, buyer:profiles!orders_buyer_id_fkey(id, username, company_name), seller:profiles!orders_seller_id_fkey(id, username, company_name), gig:gigs!orders_gig_id_fkey(id, title_en, title_fr, media, media_url, price, packages)'
+          )
+          .or(`buyer_id.eq.${userId},seller_id.eq.${userId}`);
+        for (const o of data || []) {
+          ordersMap.set(o.id, o);
+        }
+      }
+
+      const localOrders = readJsonFile<Record<string, any>>(ORDERS_FILE, {});
+      for (const [id, o] of Object.entries(localOrders)) {
+        if (o && (o.buyer_id === userId || o.seller_id === userId)) {
+          ordersMap.set(id, { ...(ordersMap.get(id) || {}), ...o });
+        }
+      }
+
+      const gigsMap = new Map(Object.entries(getStoredGigs()));
+      const result = Array.from(ordersMap.values()).map((o: any) => {
+        const buyer = o.buyer || profilesMap.get(o.buyer_id);
+        const seller = o.seller || profilesMap.get(o.seller_id);
+        const gig = o.gig || gigsMap.get(o.gig_id);
+        return {
+          id: o.id,
+          buyerId: o.buyer_id,
+          sellerId: o.seller_id,
+          gigId: o.gig_id,
+          status: o.status,
+          isBuyerConfirmed: Boolean(o.is_buyer_confirmed),
+          expectedDeliveryTime: o.expected_delivery_time,
+          createdAt: o.created_at,
+          completedAt: o.completed_at,
+          price: Number(o.price || gig?.price || 5000),
+          buyerName: buyer?.username || buyer?.company_name || '',
+          sellerName: seller?.username || seller?.company_name || '',
+          gigTitleEn: gig?.title_en || o.package_name_en || '',
+          gigTitleFr: gig?.title_fr || o.package_name_fr || '',
+          gigMediaUrl: gig?.media_url || gig?.media?.[0]?.url || '',
+          gigPrice: Number(gig?.price || o.price || 5000),
+        };
+      });
+
+      res.json({ orders: result });
+    } catch {
+      res.status(500).json({ error: 'Failed to load orders.' });
+    }
+  });
+
+  app.post('/api/orders/create', requireAuth, writeSpamLimiter, async (req, res) => {
     try {
       const {
         buyerId,
@@ -1783,26 +2664,29 @@ async function startServer() {
         expectedDeliveryTime,
       } = req.body || {};
 
+      if (!verifyAntiSpam(req, res, [])) return;
       if (!isNonEmptyString(buyerId, 128) || !isNonEmptyString(sellerId, 128) || !isNonEmptyString(gigId, 128)) {
-        res.status(400).json({ error: 'Missing required order parameters (buyerId, sellerId, gigId).' });
+        res.status(400).json({ error: 'Missing required order parameters.' });
+        return;
+      }
+      if (req.uid !== buyerId && !req.isAdmin) {
+        logSecurityEvent('IDOR_ORDER_CREATE_ATTEMPT', { buyerId, callerId: req.uid }, req);
+        res.status(403).json({ error: 'Forbidden: Cannot create order as another buyer.' });
         return;
       }
 
-      // Look up authoritative gig price from server store or Supabase
       const storedGigs = getStoredGigs();
-      let gig = storedGigs[gigId];
-      if (!gig) {
+      let gig = storedGigs[gigId] || DEFAULT_SEED_GIGS.find((g) => g.id === gigId);
+      if (!gig && supabaseServer) {
         await ensureServiceAuth();
         const { data } = await supabaseServer.from('gigs').select('*').eq('id', gigId).maybeSingle();
         gig = data;
       }
-
       if (!gig) {
         res.status(404).json({ error: 'Gig not found.' });
         return;
       }
 
-      // Calculate authoritative price from packages or fallback base price
       let authoritativePrice = 5000;
       let matchedPackageNameEn = 'Standard Service';
       let matchedPackageNameFr = 'Service Standard';
@@ -1820,26 +2704,14 @@ async function startServer() {
         authoritativePrice = Number(gig.price);
       }
 
-      // Verify that requested price does not deviate from authoritative price (Item 19)
-      if (requestedPrice !== undefined) {
-        const diff = Math.abs(Number(requestedPrice) - authoritativePrice);
-        if (diff > 0.01) {
-          logSecurityEvent('PRICE_TAMPERING_ATTEMPT', {
-            buyerId,
-            gigId,
-            requestedPrice,
-            authoritativePrice,
-          }, req);
-          res.status(400).json({
-            error: 'Price verification failed: Submitted amount does not match authoritative package price.'
-          });
-          return;
-        }
+      if (requestedPrice !== undefined && Math.abs(Number(requestedPrice) - authoritativePrice) > 0.01) {
+        logSecurityEvent('PRICE_TAMPERING_ATTEMPT', { buyerId, gigId, requestedPrice, authoritativePrice }, req);
+        res.status(400).json({ error: 'Price verification failed.' });
+        return;
       }
 
-      const orderId = `o_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const orderId = `o_${Date.now()}_${crypto.randomInt(100, 999)}`;
       const createdAt = new Date().toISOString();
-
       const newOrder = {
         id: orderId,
         buyer_id: buyerId,
@@ -1856,18 +2728,16 @@ async function startServer() {
         created_at: createdAt,
       };
 
-      await ensureServiceAuth();
-      const { error: insErr } = await supabaseServer.from('orders').insert(newOrder);
-      if (insErr) {
-        console.warn('Order database insert note:', insErr);
+      const ordersStore = readJsonFile<Record<string, any>>(ORDERS_FILE, {});
+      ordersStore[orderId] = newOrder;
+      writeJsonFile(ORDERS_FILE, ordersStore);
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer.from('orders').insert(newOrder);
       }
 
-      logSecurityEvent('ORDER_CREATED_WITH_VERIFIED_PRICE', {
-        orderId,
-        buyerId,
-        sellerId,
-        price: authoritativePrice,
-      }, req);
+      logSecurityEvent('ORDER_CREATED_WITH_VERIFIED_PRICE', { orderId, buyerId, sellerId, price: authoritativePrice }, req);
 
       res.json({
         success: true,
@@ -1881,20 +2751,443 @@ async function startServer() {
           expectedDeliveryTime: newOrder.expected_delivery_time,
           createdAt,
           price: authoritativePrice,
-        }
+        },
       });
-    } catch (e: any) {
-      console.error('Order creation error:', e);
+    } catch {
       res.status(500).json({ error: 'Failed to process verified order.' });
     }
   });
 
+  app.post('/api/orders/update-status', requireAuth, writeSpamLimiter, async (req, res) => {
+    try {
+      const { orderId, status } = req.body || {};
+      if (!isNonEmptyString(orderId, 128) || !['pending', 'ongoing', 'delivered', 'completed'].includes(status)) {
+        res.status(400).json({ error: 'Invalid order status update payload.' });
+        return;
+      }
+
+      const ordersStore = readJsonFile<Record<string, any>>(ORDERS_FILE, {});
+      let order: any = ordersStore[orderId];
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        const { data } = await supabaseServer
+          .from('orders')
+          .select(
+            '*, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
+          )
+          .eq('id', orderId)
+          .maybeSingle();
+        if (data) order = data;
+      }
+
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (req.uid !== order.buyer_id && req.uid !== order.seller_id && !req.isAdmin) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+
+      const updates: Record<string, any> = { status };
+      if (status === 'completed') {
+        updates.is_buyer_confirmed = true;
+        updates.completed_at = new Date().toISOString();
+      }
+
+      ordersStore[orderId] = { ...order, ...updates };
+      writeJsonFile(ORDERS_FILE, ordersStore);
+
+      if (supabaseServer) {
+        await supabaseServer.from('orders').update(updates).eq('id', orderId);
+      }
+
+      // Send notification via joined buyer/seller emails (single query!)
+      const profilesMap = getAllProfilesMap();
+      const buyer = order.buyer || profilesMap.get(order.buyer_id);
+      const seller = order.seller || profilesMap.get(order.seller_id);
+      if (status === 'delivered' && buyer?.email) {
+        await sendViaResend(
+          buyer.email,
+          `Order Delivered - ${sanitizeString(orderId, 60)}`,
+          `<h2>Order Delivered</h2><p>Specialist <b>${escapeHtml(seller?.username || 'Specialist')}</b> marked your order as delivered.</p>`
+        ).catch(() => {});
+      } else if (status === 'completed' && seller?.email) {
+        await sendViaResend(
+          seller.email,
+          `Order Completed - ${sanitizeString(orderId, 60)}`,
+          `<h2>Order Completed</h2><p><b>${escapeHtml(buyer?.username || 'Buyer')}</b> confirmed delivery and completed the order.</p>`
+        ).catch(() => {});
+      }
+
+      res.json({ success: true });
+    } catch {
+      res.status(500).json({ error: 'Failed to update order status.' });
+    }
+  });
+
+  // Reviews with relational join (replaces getUsers() full table scan!)
+  app.get('/api/reviews/:providerId', async (req, res) => {
+    try {
+      const { providerId } = req.params;
+      const profilesMap = getAllProfilesMap();
+      const reviewMap = new Map<string, any>();
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        const { data } = await supabaseServer
+          .from('reviews')
+          .select(
+            '*, reviewer:profiles!reviews_reviewer_id_fkey(id, username, company_name, profile_pic, is_verified, verification_label)'
+          )
+          .eq('reviewee_id', providerId)
+          .order('timestamp', { ascending: false });
+
+        for (const r of data || []) {
+          const rev = r.reviewer || profilesMap.get(r.reviewer_id);
+          reviewMap.set(r.id, {
+            id: r.id,
+            orderId: r.order_id,
+            reviewerId: r.reviewer_id,
+            revieweeId: r.reviewee_id,
+            rating: Number(r.rating),
+            comment: r.comment || '',
+            isAnonymous: Boolean(r.is_anonymous),
+            timestamp: r.timestamp || r.created_at,
+            reviewerName: r.is_anonymous ? 'Anonymous Client' : rev?.username || rev?.company_name || 'Verified Client',
+            reviewerPic: r.is_anonymous
+              ? 'https://ui-avatars.com/api/?name=A&background=5C3A24&color=FAF3E7'
+              : rev?.profile_pic || 'https://ui-avatars.com/api/?name=U&background=5C3A24&color=FAF3E7',
+            isVerifiedClient: Boolean(rev?.is_verified),
+          });
+        }
+      }
+
+      const localReviews = readJsonFile<any[]>(REVIEWS_FILE, []);
+      for (const r of localReviews) {
+        if (r.reviewee_id === providerId && !reviewMap.has(r.id)) {
+          const rev = profilesMap.get(r.reviewer_id);
+          reviewMap.set(r.id, {
+            id: r.id,
+            orderId: r.order_id,
+            reviewerId: r.reviewer_id,
+            revieweeId: r.reviewee_id,
+            rating: Number(r.rating),
+            comment: r.comment || '',
+            isAnonymous: Boolean(r.is_anonymous),
+            timestamp: r.timestamp,
+            reviewerName: r.is_anonymous ? 'Anonymous Client' : rev?.username || rev?.company_name || 'Verified Client',
+            reviewerPic: r.is_anonymous
+              ? 'https://ui-avatars.com/api/?name=A&background=5C3A24&color=FAF3E7'
+              : rev?.profile_pic || 'https://ui-avatars.com/api/?name=U&background=5C3A24&color=FAF3E7',
+            isVerifiedClient: Boolean(rev?.is_verified),
+          });
+        }
+      }
+
+      res.json({ reviews: Array.from(reviewMap.values()) });
+    } catch {
+      res.json({ reviews: [] });
+    }
+  });
+
+  app.post('/api/reviews/submit', requireAuth, writeSpamLimiter, async (req, res) => {
+    try {
+      const { revieweeId, rating, comment, isAnonymous, orderId } = req.body || {};
+      if (!verifyAntiSpam(req, res, [comment])) return;
+
+      const reviewerId = req.uid!;
+      if (!isNonEmptyString(revieweeId, 128) || reviewerId === revieweeId) {
+        res.status(400).json({ error: 'Invalid review target.' });
+        return;
+      }
+
+      const numRating = Math.round(Number(rating));
+      if (isNaN(numRating) || numRating < 1 || numRating > 5) {
+        res.status(400).json({ error: 'Rating must be between 1 and 5.' });
+        return;
+      }
+
+      const reviewerProfile = await findMergedProfileById(reviewerId);
+      if (!reviewerProfile || (!reviewerProfile.is_verified && !req.isAdmin)) {
+        res.status(403).json({ error: 'Account must be verified before leaving public reviews.' });
+        return;
+      }
+
+      const reviewRecord = {
+        id: 'rev_' + Date.now() + '_' + crypto.randomInt(100, 999),
+        order_id: sanitizeString(orderId || '', 128) || null,
+        reviewer_id: reviewerId,
+        reviewee_id: revieweeId,
+        rating: numRating,
+        comment: sanitizeString(comment || '', 1500),
+        is_anonymous: Boolean(isAnonymous),
+        timestamp: new Date().toISOString(),
+      };
+
+      const localReviews = readJsonFile<any[]>(REVIEWS_FILE, []);
+      localReviews.unshift(reviewRecord);
+      writeJsonFile(REVIEWS_FILE, localReviews);
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer.from('reviews').insert(reviewRecord);
+      }
+
+      res.json({ success: true, review: reviewRecord });
+    } catch {
+      res.status(500).json({ error: 'Failed to submit review.' });
+    }
+  });
+
+  // Messages with relational join (eliminates N+1 getUsers() scan!)
+  app.get('/api/messages/:userId', requireAuth, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      if (req.uid !== userId && !req.isAdmin) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      const profilesMap = getAllProfilesMap();
+      const msgMap = new Map<string, any>();
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        const { data } = await supabaseServer
+          .from('messages')
+          .select(
+            '*, sender:profiles!messages_sender_id_fkey(id, username, company_name, profile_pic), receiver:profiles!messages_receiver_id_fkey(id, username, company_name, profile_pic)'
+          )
+          .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
+          .order('timestamp', { ascending: true });
+
+        for (const m of data || []) {
+          const s = m.sender || profilesMap.get(m.sender_id);
+          const r = m.receiver || profilesMap.get(m.receiver_id);
+          msgMap.set(m.id, {
+            id: m.id,
+            senderId: m.sender_id,
+            receiverId: m.receiver_id,
+            gigId: m.gig_id,
+            text: m.text,
+            timestamp: m.timestamp,
+            isRead: Boolean(m.is_read),
+            senderName: s?.username || s?.company_name || 'User',
+            senderPic: s?.profile_pic || '',
+            receiverName: r?.username || r?.company_name || 'User',
+            receiverPic: r?.profile_pic || '',
+          });
+        }
+      }
+
+      const localMsgs = readJsonFile<any[]>(MESSAGES_FILE, []);
+      for (const m of localMsgs) {
+        if ((m.sender_id === userId || m.receiver_id === userId) && !msgMap.has(m.id)) {
+          const s = profilesMap.get(m.sender_id);
+          const r = profilesMap.get(m.receiver_id);
+          msgMap.set(m.id, {
+            id: m.id,
+            senderId: m.sender_id,
+            receiverId: m.receiver_id,
+            gigId: m.gig_id,
+            text: m.text,
+            timestamp: m.timestamp,
+            isRead: Boolean(m.is_read),
+            senderName: s?.username || s?.company_name || 'User',
+            senderPic: s?.profile_pic || '',
+            receiverName: r?.username || r?.company_name || 'User',
+            receiverPic: r?.profile_pic || '',
+          });
+        }
+      }
+
+      res.json({ messages: Array.from(msgMap.values()) });
+    } catch {
+      res.json({ messages: [] });
+    }
+  });
+
+  app.post('/api/messages/send', requireAuth, writeSpamLimiter, async (req, res) => {
+    try {
+      const { receiverId, text, gigId } = req.body || {};
+      if (!verifyAntiSpam(req, res, [text])) return;
+      if (!isNonEmptyString(receiverId, 128) || !isNonEmptyString(text, 2000)) {
+        res.status(400).json({ error: 'Invalid message payload.' });
+        return;
+      }
+
+      const msgRecord = {
+        id: `m_${Date.now()}_${crypto.randomInt(100, 999)}`,
+        sender_id: req.uid!,
+        receiver_id: receiverId,
+        gig_id: gigId ? sanitizeString(gigId, 128) : null,
+        text: sanitizeString(text, 2000),
+        timestamp: new Date().toISOString(),
+        is_read: false,
+      };
+
+      const localMsgs = readJsonFile<any[]>(MESSAGES_FILE, []);
+      localMsgs.push(msgRecord);
+      writeJsonFile(MESSAGES_FILE, localMsgs);
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer.from('messages').insert(msgRecord);
+      }
+
+      res.json({ success: true, message: msgRecord });
+    } catch {
+      res.status(500).json({ error: 'Failed to send message.' });
+    }
+  });
+
+  // Notifications & Shared Folders routes (Auth + Ownership + Spam Guard)
+  app.get('/api/notifications/:userId', requireAuth, async (req, res) => {
+    try {
+      const { userId } = req.params;
+      if (req.uid !== userId && !req.isAdmin) {
+        res.status(403).json({ error: 'Forbidden' });
+        return;
+      }
+      const list: any[] = [];
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        const { data } = await supabaseServer
+          .from('notifications')
+          .select('*')
+          .eq('user_id', userId)
+          .order('timestamp', { ascending: false });
+        if (data) list.push(...data);
+      }
+      const local = readJsonFile<any[]>(NOTIFICATIONS_FILE, []).filter((n) => n.user_id === userId);
+      const seen = new Set(list.map((n) => n.id));
+      for (const n of local) {
+        if (!seen.has(n.id)) list.push(n);
+      }
+      res.json({ notifications: list });
+    } catch {
+      res.json({ notifications: [] });
+    }
+  });
+
+  app.post('/api/notifications/create', requireAuth, writeSpamLimiter, async (req, res) => {
+    try {
+      const { userId, type, text_en, text_fr, link, metadata } = req.body || {};
+      if (!verifyAntiSpam(req, res, [text_en, text_fr])) return;
+      if (!isNonEmptyString(userId, 128) || !isNonEmptyString(text_en, 1000)) {
+        res.status(400).json({ error: 'Invalid notification payload.' });
+        return;
+      }
+
+      const notifRecord = {
+        id: `n_${Date.now()}_${crypto.randomInt(100, 999)}`,
+        user_id: userId,
+        type: ['order', 'message', 'system', 'hire_request'].includes(type) ? type : 'system',
+        text_en: sanitizeString(text_en, 1000),
+        text_fr: sanitizeString(text_fr || text_en, 1000),
+        is_read: false,
+        link: link ? sanitizeString(link, 200) : null,
+        metadata: metadata && typeof metadata === 'object' ? { ...metadata, senderId: req.uid } : { senderId: req.uid },
+        timestamp: new Date().toISOString(),
+      };
+
+      const local = readJsonFile<any[]>(NOTIFICATIONS_FILE, []);
+      local.unshift(notifRecord);
+      writeJsonFile(NOTIFICATIONS_FILE, local);
+
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer.from('notifications').insert(notifRecord);
+      }
+
+      res.json({ success: true, notification: notifRecord });
+    } catch {
+      res.status(500).json({ error: 'Failed to create notification.' });
+    }
+  });
+
+  app.post('/api/notifications/read', requireAuth, async (req, res) => {
+    try {
+      const { notifId } = req.body || {};
+      if (!isNonEmptyString(notifId, 128)) return res.status(400).json({ error: 'Invalid ID' });
+
+      const local = readJsonFile<any[]>(NOTIFICATIONS_FILE, []);
+      const idx = local.findIndex((n) => n.id === notifId && (n.user_id === req.uid || req.isAdmin));
+      if (idx !== -1) {
+        local[idx].is_read = true;
+        writeJsonFile(NOTIFICATIONS_FILE, local);
+      }
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer
+          .from('notifications')
+          .update({ is_read: true })
+          .eq('id', notifId)
+          .eq('user_id', req.uid!);
+      }
+      res.json({ success: true });
+    } catch {
+      res.status(500).json({ error: 'Failed to mark notification read.' });
+    }
+  });
+
+  app.post('/api/notifications/delete', requireAuth, async (req, res) => {
+    try {
+      const { notifId } = req.body || {};
+      if (!isNonEmptyString(notifId, 128)) return res.status(400).json({ error: 'Invalid ID' });
+      const local = readJsonFile<any[]>(NOTIFICATIONS_FILE, []).filter(
+        (n) => !(n.id === notifId && (n.user_id === req.uid || req.isAdmin))
+      );
+      writeJsonFile(NOTIFICATIONS_FILE, local);
+      if (supabaseServer) {
+        await ensureServiceAuth();
+        await supabaseServer
+          .from('notifications')
+          .delete()
+          .eq('id', notifId)
+          .eq('user_id', req.uid!);
+      }
+      res.json({ success: true });
+    } catch {
+      res.status(500).json({ error: 'Failed to delete notification.' });
+    }
+  });
+
+  app.get('/api/folders/:businessId', requireAuth, async (req, res) => {
+    const { businessId } = req.params;
+    if (req.uid !== businessId && !req.isAdmin) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const all = readJsonFile<Record<string, any[]>>(SHARED_FOLDERS_FILE, {});
+    res.json({ folders: all[businessId] || [] });
+  });
+
+  app.post('/api/folders/save', requireAuth, writeSpamLimiter, (req, res) => {
+    const { businessId, name, folders } = req.body || {};
+    if (!verifyAntiSpam(req, res, [name])) return;
+    if (!isNonEmptyString(businessId, 128) || (req.uid !== businessId && !req.isAdmin)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+    const all = readJsonFile<Record<string, any[]>>(SHARED_FOLDERS_FILE, {});
+    if (Array.isArray(folders)) {
+      all[businessId] = folders.slice(0, 50);
+    } else if (isNonEmptyString(name, 80)) {
+      const list = all[businessId] || [];
+      list.push({ id: `f_${Date.now()}`, businessId, name: sanitizeString(name, 80), savedSpecialists: [] });
+      all[businessId] = list;
+    }
+    writeJsonFile(SHARED_FOLDERS_FILE, all);
+    res.json({ success: true, folders: all[businessId] || [] });
+  });
+
   // ==========================================
-  // 17. AI FEATURES (Gemini API with Server-side Key, Item 2)
+  // 19. AI FEATURES (RATE LIMITED + ANTI-SPAM + SERVER KEY)
   // ==========================================
-  app.post('/api/chat', requireAuth, chatLimiter, async (req, res) => {
+  app.post('/api/chat', chatLimiter, async (req, res) => {
     try {
       const { message, history } = req.body || {};
+      if (!verifyAntiSpam(req, res, [message])) return;
       if (!isNonEmptyString(message, 2000)) {
         res.status(400).json({ error: 'Invalid message.' });
         return;
@@ -1911,25 +3204,26 @@ async function startServer() {
       }
 
       const ai = new GoogleGenAI({ apiKey });
-
       const formattedHistory = (history || [])
         .filter((msg: any) => msg && isNonEmptyString(msg.text, 2000))
         .slice(-40)
         .map((msg: any) => ({
           role: msg.role === 'model' ? 'model' : 'user',
-          parts: [{ text: sanitizeString(msg.text, 2000) }]
+          parts: [{ text: sanitizeString(msg.text, 2000) }],
         }));
 
-      const chatOptions = {
-        model: "gemini-3.1-pro-preview",
+      const chatSession = ai.chats.create({
+        model: 'gemini-3.1-pro-preview',
         config: {
-          systemInstruction: "You are the helpful AI assistant for the Repara App, a platform connecting users (buyers and businesses) with vetted specialists (e.g. plumbers, electricians, AC technicians) in Cameroon (Douala, Yaoundé). You provide concise, polite answers. Be helpful in explaining how the app works. IMPORTANT: Always clarify that Repara does NOT process or handle payments. All payments are person-to-person and negotiated directly between the buyer and the specialist.",
+          systemInstruction:
+            'You are the helpful AI assistant for the Repara App, a platform connecting users (buyers and businesses) with vetted specialists (e.g. plumbers, electricians, AC technicians) in Cameroon (Douala, Yaoundé). You provide concise, polite answers. IMPORTANT: Always clarify that Repara does NOT process or handle payments. All payments are person-to-person and negotiated directly between the buyer and the specialist.',
         },
-        history: formattedHistory
-      };
+        history: formattedHistory,
+      });
 
-      const chatSession = ai.chats.create(chatOptions);
-      const responseStream = await chatSession.sendMessageStream({ message: sanitizeString(message, 2000) });
+      const responseStream = await chatSession.sendMessageStream({
+        message: sanitizeString(message, 2000),
+      });
 
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
@@ -1940,10 +3234,9 @@ async function startServer() {
           res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
         }
       }
-      res.write(`data: [DONE]\n\n`);
+      res.write('data: [DONE]\n\n');
       res.end();
-    } catch (err: any) {
-      console.error(err);
+    } catch {
       if (!res.headersSent) {
         res.status(500).json({ error: 'Internal AI generation error' });
       } else {
@@ -1953,9 +3246,10 @@ async function startServer() {
     }
   });
 
-  app.post('/api/smart-diagnose', requireAuth, diagnoseLimiter, async (req, res) => {
+  app.post('/api/smart-diagnose', diagnoseLimiter, async (req, res) => {
     try {
       const { query, locale } = req.body || {};
+      if (!verifyAntiSpam(req, res, [query])) return;
       if (!isNonEmptyString(query, 300)) {
         res.status(400).json({ error: 'Invalid query.' });
         return;
@@ -1975,50 +3269,42 @@ async function startServer() {
 Query: "${sanitizeString(query, 300)}"
 Language: ${safeLocale}
 
-If the user describes a problem (e.g., "My sink is leaking"), diagnose the issue briefly and recommend the best category and gig title.
-If they just type a profession, give predictive completions.
-
-Return ONLY a JSON array of up to 3 objects, no markdown formatting, with the structure:
+Return ONLY a JSON array of up to 3 objects, no markdown formatting:
 [
   {
-    "title": "Short recommended gig title (e.g., Expert Plumbing Repair)",
-    "category": "plumbing", // one of: plumbing, electrical, ac, carpentry, cleaning, other
-    "diagnosis": "Brief issue diagnosis if applicable (e.g., Likely a worn-out P-trap or washer)"
+    "title": "Short recommended gig title",
+    "category": "plumbing",
+    "diagnosis": "Brief issue diagnosis if applicable"
   }
 ]`,
-        config: {
-           responseMimeType: "application/json",
-        }
+        config: { responseMimeType: 'application/json' },
       });
       res.json({ text: response.text });
-    } catch (err: any) {
-      console.error(err);
+    } catch {
       res.status(500).json({ error: 'Internal server error' });
     }
   });
 
-  // Admin Security Status Check Endpoint (Item 26 & 27)
   app.get('/api/admin/security-status', requireAdmin, (_req, res) => {
     res.json({
       status: 'secure',
       timestamp: new Date().toISOString(),
+      adminConfigured: isAdminConfigured(),
       measures: {
-        authentication: 'Enforced via Bearer tokens & scrypt PIN hashes',
-        apiKeysHidden: 'Server-side proxy routes for Gemini & Resend',
+        authentication: 'HttpOnly session cookies & scrypt PIN hashes',
+        adminAuth: 'Server-verified admin username & scrypt/env passcode',
+        apiKeysHidden: 'Zero keys in client code; server-side proxies only',
+        piiProjection: 'Public profile endpoints stripped of PII & KYC biometrics',
+        spamProtection: 'Honeypot, timing, content heuristics, and rate budgets active',
+        joinedQueries: 'Single relational joins for gigs, orders, reviews, and messages',
         httpsEnforced: 'Production redirect and HSTS enabled',
-        passwordHashing: 'scrypt with 16-byte random salt and timingSafeEqual',
-        xssProtection: 'HTML stripping, CSP, and X-XSS-Protection enabled',
-        rateLimiting: 'Global and route-specific budgets active',
-        corsRestricted: 'Same-origin and CSRF check enabled',
-        securityHeaders: 'HSTS, nosniff, CSP frame-ancestors, Permissions-Policy',
-        priceVerification: 'Active via /api/orders/create against package tiers',
-        debugModeOff: 'Stack traces suppressed from all client responses',
-      }
+        corsAndCsrf: 'Strict Origin/Referer allowlist active',
+      },
     });
   });
 
   // ==========================================
-  // 18. VITE INTEGRATION & STATIC FILES
+  // 20. VITE INTEGRATION & STATIC FILES
   // ==========================================
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -2035,11 +3321,8 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting, with the st
     });
   }
 
-  // ==========================================
-  // 19. GLOBAL SAFE ERROR HANDLER (Item 20)
-  // ==========================================
   app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    logSecurityEvent('UNHANDLED_EXCEPTION', { message: err?.message || 'Unknown internal error' }, req);
+    logSecurityEvent('UNHANDLED_EXCEPTION', { message: err?.message || 'Unknown error' }, req);
     if (!res.headersSent) {
       res.status(500).json({ error: 'An unexpected internal error occurred. Please try again later.' });
     }

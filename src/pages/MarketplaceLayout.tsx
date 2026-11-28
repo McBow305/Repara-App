@@ -11,16 +11,38 @@ import { backend } from '../services/backend';
 import { AppNotification } from '../services/types';
 import { GoldenTick } from '../components/GoldenTick';
 import { motion, AnimatePresence } from 'motion/react';
+import { HoneypotField, useSpamGuard } from '../utils/spamProtection';
+import { usePageSeo } from '../utils/seo';
 
 export const MarketplaceLayout = () => {
   const { user, mode, setMode, logout } = useAuth();
   const { t, locale, setLocale } = useLanguage();
   const navigate = useNavigate();
+
+  usePageSeo({
+    title:
+      mode === 'seller'
+        ? locale === 'fr'
+          ? 'Espace Prestataire — Repara Cameroun'
+          : 'Seller Workspace & Gigs — Repara Cameroon'
+        : locale === 'fr'
+        ? 'Place de Marché Artisans — Repara Cameroun'
+        : 'Browse Verified Service Pros — Repara Cameroon',
+    description:
+      mode === 'seller'
+        ? 'Manage your service gigs, active bookings, delivery status, and direct client inquiries on the Repara workspace.'
+        : 'Compare verified plumbers, electricians, AC techs, carpenters, and repair pros across Cameroon and request fast direct quotes.',
+    canonicalPath: '/marketplace',
+    locale,
+  });
+
+  const hireSpamGuard = useSpamGuard();
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [acceptingHireRequest, setAcceptingHireRequest] = useState<AppNotification | null>(null);
   const [hireDetails, setHireDetails] = useState({ name: '', phone: '', address: '', startDate: '' });
+  const [hireError, setHireError] = useState('');
 
   useEffect(() => {
     if (!user) return;
@@ -51,21 +73,29 @@ export const MarketplaceLayout = () => {
   const handleAcceptHire = async (e: React.MouseEvent, n: AppNotification) => {
     e.stopPropagation();
     setAcceptingHireRequest(n);
+    setHireError('');
+    hireSpamGuard.resetTimer();
     setDropdownOpen(false);
   };
 
-  const submitHireAccept = async () => {
+  const submitHireAccept = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (!acceptingHireRequest || !acceptingHireRequest.metadata) return;
-    
-    // Notify buyer
+    const spamCheck = hireSpamGuard.validateBeforeSubmit([hireDetails.name, hireDetails.address], locale);
+    if (!spamCheck.ok) {
+      setHireError(spamCheck.reason);
+      return;
+    }
+
     await backend.triggerNotification(
       acceptingHireRequest.metadata.buyerId,
       'system',
       `Offer Accepted! ${hireDetails.name} will start on ${hireDetails.startDate}. Contact: ${hireDetails.phone}, Address: ${hireDetails.address}`,
-      `Offre acceptée! ${hireDetails.name} commencera le ${hireDetails.startDate}. Contact: ${hireDetails.phone}, Adresse: ${hireDetails.address}`
+      `Offre acceptée! ${hireDetails.name} commencera le ${hireDetails.startDate}. Contact: ${hireDetails.phone}, Adresse: ${hireDetails.address}`,
+      undefined,
+      spamCheck.spamMeta
     );
 
-    // Delete original notification
     await backend.deleteNotification(acceptingHireRequest.id);
     setNotifications(prev => prev.filter(n => n.id !== acceptingHireRequest.id));
     
@@ -311,24 +341,33 @@ export const MarketplaceLayout = () => {
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex justify-center items-center p-4"
           >
-            <motion.div 
+            <motion.form 
+              onSubmit={submitHireAccept}
               initial={{ scale: 0.9, opacity: 0, y: 20 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.9, opacity: 0, y: 20 }}
               className="bg-white rounded-2xl p-6 max-w-sm w-full shadow-2xl relative border-2 border-coffee/10"
             >
+              <HoneypotField value={hireSpamGuard.honeypot} onChange={hireSpamGuard.setHoneypot} />
               <h2 className="text-xl font-bold font-display text-coffee mb-1">
                 {locale === 'en' ? 'Accept Offer' : 'Accepter l\'offre'}
               </h2>
               <p className="text-coffee/60 text-xs mb-5">
                 {locale === 'en' ? 'Please provide the following details to the buyer.' : 'Veuillez fournir ces informations à l\'acheteur.'}
               </p>
+
+              {hireError && (
+                <div className="mb-4 p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-600 text-xs font-medium">
+                  {hireError}
+                </div>
+              )}
               
               <div className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-coffee mb-1">{locale === 'en' ? 'Full Name' : 'Nom Complet'}</label>
                   <input 
                     type="text" 
+                    required
                     value={hireDetails.name}
                     onChange={e => setHireDetails({...hireDetails, name: e.target.value})}
                     className="w-full bg-cream-alt border border-coffee/10 rounded-xl px-3 py-2 text-coffee text-sm focus:outline-none focus:border-gold transition-colors"
@@ -338,6 +377,7 @@ export const MarketplaceLayout = () => {
                   <label className="block text-xs font-bold text-coffee mb-1">{locale === 'en' ? 'Mobile Number' : 'Numéro de Mobile'}</label>
                   <input 
                     type="text" 
+                    required
                     value={hireDetails.phone}
                     onChange={e => setHireDetails({...hireDetails, phone: e.target.value})}
                     className="w-full bg-cream-alt border border-coffee/10 rounded-xl px-3 py-2 text-coffee text-sm focus:outline-none focus:border-gold transition-colors"
@@ -347,6 +387,7 @@ export const MarketplaceLayout = () => {
                   <label className="block text-xs font-bold text-coffee mb-1">{locale === 'en' ? 'Address' : 'Adresse'}</label>
                   <input 
                     type="text" 
+                    required
                     value={hireDetails.address}
                     onChange={e => setHireDetails({...hireDetails, address: e.target.value})}
                     className="w-full bg-cream-alt border border-coffee/10 rounded-xl px-3 py-2 text-coffee text-sm focus:outline-none focus:border-gold transition-colors"
@@ -356,6 +397,7 @@ export const MarketplaceLayout = () => {
                   <label className="block text-xs font-bold text-coffee mb-1">{locale === 'en' ? 'Start Date' : 'Date de début'}</label>
                   <input 
                     type="date" 
+                    required
                     value={hireDetails.startDate}
                     onChange={e => setHireDetails({...hireDetails, startDate: e.target.value})}
                     className="w-full bg-cream-alt border border-coffee/10 rounded-xl px-3 py-2 text-coffee text-sm focus:outline-none focus:border-gold transition-colors"
@@ -365,20 +407,21 @@ export const MarketplaceLayout = () => {
 
               <div className="flex gap-4 mt-8">
                 <button 
+                  type="button"
                   onClick={() => setAcceptingHireRequest(null)}
                   className="flex-1 py-2 bg-coffee/5 hover:bg-coffee/10 text-coffee font-bold rounded-xl transition-colors text-sm"
                 >
                   {locale === 'en' ? 'Cancel' : 'Annuler'}
                 </button>
                 <button 
-                  onClick={submitHireAccept}
+                  type="submit"
                   disabled={!hireDetails.name || !hireDetails.phone || !hireDetails.address || !hireDetails.startDate}
                   className="flex-1 py-2 bg-coffee hover:bg-coffee-dark text-cream font-bold rounded-xl transition-colors text-sm disabled:opacity-50"
                 >
                   {locale === 'en' ? 'Submit' : 'Soumettre'}
                 </button>
               </div>
-            </motion.div>
+            </motion.form>
           </motion.div>
         )}
       </AnimatePresence>

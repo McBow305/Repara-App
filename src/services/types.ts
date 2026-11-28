@@ -3,6 +3,28 @@ export type Language = 'en' | 'fr';
 export type UserRole = 'individual' | 'business' | 'admin';
 export type VerificationLabel = 'not verified' | 'pending' | 'verified' | 'rejected';
 
+export interface SpamMeta {
+  _hp?: string;
+  _ts?: number;
+  _elapsed?: number;
+}
+
+export interface UserSummary {
+  id: string;
+  username?: string;
+  companyName?: string;
+  profilePic?: string;
+  bio?: string;
+  skills?: string[];
+  hqLocation?: string;
+  websiteUrl?: string;
+  role?: UserRole;
+  isVerified?: boolean;
+  verificationLabel?: VerificationLabel;
+  isSuspended?: boolean;
+  createdAt?: string;
+}
+
 export interface User {
   id: string;
   username?: string;
@@ -28,7 +50,7 @@ export interface User {
   createdAt: string;
   preferredLanguage: Language;
   teamMembers?: { email: string; role: 'Viewer' | 'Editor' }[];
-  
+
   buyerData: {
     orders: string[];
   };
@@ -41,6 +63,7 @@ export interface User {
 export interface ServiceGig {
   id: string;
   sellerId: string;
+  seller?: UserSummary;
   title_en: string;
   title_fr: string;
   category_en: string;
@@ -67,6 +90,13 @@ export interface Order {
   expectedDeliveryTime: string;
   createdAt: string;
   completedAt?: string;
+  price?: number;
+  buyerName?: string;
+  sellerName?: string;
+  gigTitleEn?: string;
+  gigTitleFr?: string;
+  gigMediaUrl?: string;
+  gigPrice?: number;
 }
 
 export interface Message {
@@ -77,6 +107,10 @@ export interface Message {
   text: string;
   timestamp: string;
   isRead: boolean;
+  senderName?: string;
+  senderPic?: string;
+  receiverName?: string;
+  receiverPic?: string;
 }
 
 export interface Review {

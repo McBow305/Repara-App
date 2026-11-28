@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { backend } from '../services/backend';
@@ -54,7 +54,7 @@ export const SellerDashboard = () => {
           return prev;
         });
       }
-    }, 2000); // 2000ms for more real-time polling
+    }, 20000);
 
     const onDataUpdated = () => {
       fetchData();
@@ -68,6 +68,8 @@ export const SellerDashboard = () => {
       window.removeEventListener('repara_profile_updated', onDataUpdated);
     };
   }, [user]);
+
+  const gigsById = useMemo(() => new Map(gigs.map(g => [g.id, g])), [gigs]);
 
   const [copyToast, setCopyToast] = useState(false);
   const [deleteConfirmGigId, setDeleteConfirmGigId] = useState<string | null>(null);
@@ -125,8 +127,8 @@ export const SellerDashboard = () => {
     const selectedOrders = orders.filter(o => selectedOrderIds.has(o.id));
     const header = ['Order ID', 'Gig Title', 'Status', 'Expected Delivery'].join(',');
     const rows = selectedOrders.map(o => {
-      const gig = gigs.find(g => g.id === o.gigId);
-      const title = gig ? gig.title_en : '';
+      const gig = gigsById.get(o.gigId);
+      const title = o.gigTitleEn || gig?.title_en || '';
       return `${o.id},"${title}",${o.status},${new Date(o.expectedDeliveryTime).toLocaleDateString()}`;
     });
     
@@ -409,7 +411,9 @@ export const SellerDashboard = () => {
                 </div>
               )}
              {activeOrders.map(order => {
-               const gig = gigs.find(g => g.id === order.gigId);
+               const gig = gigsById.get(order.gigId);
+               const thumbUrl = order.gigMediaUrl || gig?.mediaUrl;
+               const displayTitle = locale === 'en' ? (order.gigTitleEn || gig?.title_en) : (order.gigTitleFr || gig?.title_fr);
                return (
                  <div key={order.id} className={`p-6 flex flex-col md:flex-row items-center justify-between gap-4 group transition-colors ${selectedOrderIds.has(order.id) ? 'bg-gold/5' : 'hover:bg-cream-alt'}`}>
                    <div className="flex items-center gap-4 w-full md:w-auto">
@@ -419,10 +423,10 @@ export const SellerDashboard = () => {
                         onChange={() => toggleOrderSelection(order.id)}
                         className="w-5 h-5 rounded border-coffee/20 accent-coffee shrink-0"
                       />
-                     {gig && <img src={gig.mediaUrl} alt="Gig" className="w-16 h-16 rounded-xl object-cover border border-coffee/10" />}
+                     {thumbUrl && <img src={thumbUrl} alt="Gig" className="w-16 h-16 rounded-xl object-cover border border-coffee/10" />}
                      <div>
                        <p className="text-sm font-bold text-coffee mb-1">
-                         {locale === 'en' ? gig?.title_en : gig?.title_fr}
+                         {displayTitle}
                        </p>
                        <div className="flex items-center gap-3 text-xs font-semibold">
                          <span className={`px-2 py-1 rounded bg-coffee/10 text-coffee uppercase`}>

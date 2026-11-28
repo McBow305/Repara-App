@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { backend } from '../services/backend';
+import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
 interface VerificationModalProps {
   onClose: () => void;
@@ -28,6 +29,7 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const spam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
   
   // State for step 1: Phone
   const [phone, setPhone] = useState(user?.phone || user?.companyPhone || '');
@@ -284,6 +286,12 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
 
   const handleSendOtp = () => {
     if (!phone) return;
+    const spamCheck = spam.validateBeforeSubmit([phone], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setErrorMessage(spamCheck.reason);
+      return;
+    }
+    setErrorMessage('');
     setLoading(true);
     setTimeout(() => {
       setLoading(false);
@@ -302,6 +310,11 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
 
   const handleSubmitVerification = async () => {
     if (!idFrontUrl || !idBackUrl || !selfieVideoUrl || !user) return;
+    const spamCheck = spam.validateBeforeSubmit([phone], locale as 'en' | 'fr');
+    if (!spamCheck.ok) {
+      setErrorMessage(spamCheck.reason);
+      return;
+    }
     setLoading(true);
     setErrorMessage('');
     try {
@@ -316,10 +329,9 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
         isVerified: false,
       };
 
-      const updated = await backend.updateUserProfile(user.id, payload);
+      const updated = await backend.updateUserProfile(user.id, payload, spamCheck.spamMeta);
       updateUserContext(updated);
 
-      // Broadcast event so UI everywhere updates button to "pending" immediately
       if (typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('repara_verification_changed', {
@@ -361,6 +373,7 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
 
         {/* Modal Content */}
         <div className="p-4 sm:p-8 flex-1 overflow-y-auto flex flex-col">
+          <HoneypotField value={spam.honeypot} onChange={spam.setHoneypot} fieldName="kyc_hp" />
           
           {/* Live ID Camera Modal View */}
           {activeCameraTarget && (

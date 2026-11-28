@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 import { User } from '../services/types';
-import { backend } from '../services/backend';
+import { backend, setMemoryTokens } from '../services/backend';
 import { supabase } from '../services/supabase';
 
 type AppMode = 'buyer' | 'seller';
@@ -10,7 +10,7 @@ interface AuthContextType {
   mode: AppMode;
   setMode: (mode: AppMode) => void;
   login: (user: User) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
   updateUserContext: (user: User) => void;
   refreshUser: () => Promise<void>;
 }
@@ -22,13 +22,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [mode, setModeState] = useState<AppMode>('buyer');
   const [loading, setLoading] = useState(true);
 
-  // Manual or periodic profile refresher
   const refreshUser = useCallback(async () => {
     if (!user?.id || user.role === 'admin') return;
     try {
       const freshUser = await backend.getProfile(user.id);
       if (freshUser) {
-        setUser(prev => {
+        setUser((prev) => {
           if (!prev) return freshUser;
           if (
             prev.username === freshUser.username &&
@@ -47,73 +46,93 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           return freshUser;
         });
       }
-    } catch (e) {
+    } catch {
       // Non-fatal
     }
   }, [user?.id, user?.role]);
 
   useEffect(() => {
+    // Clean up any legacy sensitive localStorage entries from older builds
+    try {
+      localStorage.removeItem('repara_admin_user');
+      localStorage.removeItem('repara_admin_token');
+      localStorage.removeItem('repara_session_token');
+    } catch {}
+
     const savedMode = localStorage.getItem('repara_mode') as AppMode;
     if (savedMode === 'buyer' || savedMode === 'seller') {
       setModeState(savedMode);
     }
 
-    // 1. Initial session load from Supabase
-    supabase.auth.getSession().then(async ({ data: { session } }) => {
-      if (session?.user) {
-        try {
-          const freshUser = await backend.getProfile(session.user.id);
-          setUser(freshUser);
-        } catch (e) {
-          console.warn('Failed to load profile for active session:', e);
-          setUser(null);
-        }
-      } else {
-        // Fallback to local admin session if active
-        const savedAdmin = localStorage.getItem('repara_admin_user');
-        if (savedAdmin) {
-          try {
-            setUser(JSON.parse(savedAdmin));
-          } catch {
-            setUser(null);
-          }
-        } else {
-          setUser(null);
-        }
-      }
-      setLoading(false);
-    });
+    let cancelled = false;
 
-    // 2. Auth state change listener
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      if (session?.user) {
-        try {
-          const freshUser = await backend.getProfile(session.user.id);
-          setUser(freshUser);
-        } catch {
-          // ignore
+    const bootstrapSession = async () => {
+      try {
+        // 1. Authoritative HttpOnly-cookie server session check
+        const serverSess = await backend.getSession();
+        if (!cancelled && serverSess.authenticated && serverSess.user) {
+          setUser(serverSess.user);
+          setLoading(false);
+          return;
         }
-      } else if (!localStorage.getItem('repara_admin_user')) {
-        setUser(null);
+
+        // 2. Optional Supabase Auth session check if VITE_SUPABASE_* configured
+        if (supabase) {
+          const {
+            data: { session },
+          } = await supabase.auth.getSession();
+          if (!cancelled && session?.user) {
+            setMemoryTokens(session.access_token, undefined);
+            const freshUser = await backend.getProfile(session.user.id);
+            if (!cancelled && freshUser) {
+              if (freshUser.role === 'admin') {
+                setUser(null);
+              } else {
+                setUser(freshUser);
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
-    });
+    };
+
+    bootstrapSession();
+
+    let subscription: { unsubscribe: () => void } | undefined;
+    if (supabase) {
+      const res = supabase.auth.onAuthStateChange(async (_event, session) => {
+        if (session?.user) {
+          setMemoryTokens(session.access_token, undefined);
+          try {
+            const freshUser = await backend.getProfile(session.user.id);
+            if (freshUser && freshUser.role !== 'admin') {
+              setUser(freshUser);
+            }
+          } catch {}
+        }
+        setLoading(false);
+      });
+      subscription = res.data.subscription;
+    }
 
     return () => {
-      subscription.unsubscribe();
+      cancelled = true;
+      subscription?.unsubscribe();
     };
   }, []);
 
-  // 3. Real-Time Golden Tick & Profile Syncing for active user
+  // Reactive profile synchronization (events + optional realtime + calm 20s refresh)
   useEffect(() => {
     if (!user?.id || user.role === 'admin') return;
 
-    // Fast polling every 2 seconds so admin approval reflects immediately
     const pollInterval = setInterval(() => {
       refreshUser();
-    }, 2000);
+    }, 20000);
 
-    // Listen to local broadcast event across tabs/windows or same-session admin approval
     const handleVerificationEvent = (event: Event) => {
       const customEvt = event as CustomEvent;
       if (!customEvt.detail?.userId || customEvt.detail?.userId === user.id) {
@@ -126,49 +145,37 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         setUser(customEvt.detail.user);
       }
     };
+
     window.addEventListener('repara_verification_changed', handleVerificationEvent);
     window.addEventListener('repara_profile_updated', handleProfileUpdatedEvent);
 
-    // Cross-tab synchronization via storage event
-    const handleStorageEvent = (event: StorageEvent) => {
-      if (
-        event.key === 'repara_verification_event' ||
-        event.key === `repara_verification_${user.id}` ||
-        event.key?.startsWith('repara_verification_')
-      ) {
-        refreshUser();
-      }
-    };
-    window.addEventListener('storage', handleStorageEvent);
-
-    // Supabase Realtime channel subscription for instant row-level updates
-    const channel = supabase
-      .channel(`profile-sync-${user.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'profiles',
-          filter: `id=eq.${user.id}`,
-        },
-        async (payload) => {
-          if (payload.new) {
-            const mapped = backend.getProfile(user.id);
-            mapped.then(u => {
-              if (u) setUser(u);
-            });
+    let channel: any = null;
+    if (supabase) {
+      channel = supabase
+        .channel(`profile-sync-${user.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'profiles',
+            filter: `id=eq.${user.id}`,
+          },
+          async () => {
+            const u = await backend.getProfile(user.id);
+            if (u) setUser(u);
           }
-        }
-      )
-      .subscribe();
+        )
+        .subscribe();
+    }
 
     return () => {
       clearInterval(pollInterval);
       window.removeEventListener('repara_verification_changed', handleVerificationEvent);
       window.removeEventListener('repara_profile_updated', handleProfileUpdatedEvent);
-      window.removeEventListener('storage', handleStorageEvent);
-      supabase.removeChannel(channel);
+      if (supabase && channel) {
+        supabase.removeChannel(channel);
+      }
     };
   }, [user?.id, user?.role, refreshUser]);
 
@@ -179,14 +186,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const login = (newUser: User) => {
     setUser(newUser);
-    if (newUser.role === 'admin') {
-      localStorage.setItem('repara_admin_user', JSON.stringify(newUser));
-    }
   };
 
   const logout = async () => {
-    localStorage.removeItem('repara_admin_user');
-    await supabase.auth.signOut();
+    await backend.logoutSession();
     setUser(null);
     localStorage.removeItem('repara_mode');
     setModeState('buyer');
@@ -194,9 +197,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const updateUserContext = (updatedUser: User) => {
     setUser(updatedUser);
-    if (updatedUser.role === 'admin') {
-      localStorage.setItem('repara_admin_user', JSON.stringify(updatedUser));
-    }
   };
 
   if (loading) {

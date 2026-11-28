@@ -25,6 +25,22 @@ const Gatekeeper = ({ children }: { children: React.ReactNode }) => {
   return <>{children}</>;
 };
 
+const AdminGatekeeper = ({ children }: { children: React.ReactNode }) => {
+  const { user } = useAuth();
+  if (!user || user.role !== 'admin') {
+    return <Navigate to="/auth" />;
+  }
+  return <>{children}</>;
+};
+
+const BusinessGatekeeper = ({ children }: { children: React.ReactNode }) => {
+  const { user } = useAuth();
+  if (!user || (user.role !== 'business' && user.role !== 'admin')) {
+    return <Navigate to="/auth" />;
+  }
+  return <>{children}</>;
+};
+
 const RoleRedirect = () => {
   const { user } = useAuth();
   
@@ -64,21 +80,21 @@ const AnimatedRoutes = () => {
       <Route 
         path="/business-dashboard" 
         element={
-          <Gatekeeper>
+          <BusinessGatekeeper>
             <motion.div initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.35, ease: "easeOut" }} className="h-full">
               <BusinessDashboard />
             </motion.div>
-          </Gatekeeper>
+          </BusinessGatekeeper>
         } 
       />
       <Route 
         path="/admin" 
         element={
-          <Gatekeeper>
+          <AdminGatekeeper>
             <motion.div initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.35, ease: "easeOut" }} className="h-full">
               <AdminDashboard />
             </motion.div>
-          </Gatekeeper>
+          </AdminGatekeeper>
         } 
       />
     </Routes>

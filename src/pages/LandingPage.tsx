@@ -6,11 +6,25 @@ import { FaqModal } from '../components/FaqModal';
 import { RateAppModal } from '../components/RateAppModal';
 import { AiChat } from '../components/AiChat';
 import { motion } from 'motion/react';
+import { usePageSeo } from '../utils/seo';
 
 export const LandingPage = () => {
   const navigate = useNavigate();
   const { t, locale, setLocale } = useLanguage();
-  
+
+  usePageSeo({
+    title:
+      locale === 'fr'
+        ? 'Repara — Artisans Vérifiés et Dépannage Cameroun'
+        : 'Repara — Trusted Artisans & Repair Pros in Cameroon',
+    description:
+      locale === 'fr'
+        ? 'Trouvez des plombiers, électriciens, frigoristes et artisans qualifiés dans les 10 régions du Cameroun. Devis rapides P2P.'
+        : 'Hire verified plumbers, electricians, AC technicians, and skilled tradespeople across all 10 regions of Cameroon. Fast direct quotes.',
+    canonicalPath: '/',
+    locale,
+  });
+
   const [showFaq, setShowFaq] = useState(false);
   const [showRate, setShowRate] = useState(false);
   const [showChat, setShowChat] = useState(false);

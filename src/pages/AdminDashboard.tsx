@@ -1,12 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { User, ServiceGig } from '../services/types';
 import { backend } from '../services/backend';
 import { Check, X, ShieldAlert, FileText, Trash2, Ban, Download, ArrowUpDown, Verified, Layers, Eye, ExternalLink } from 'lucide-react';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
+import { usePageSeo } from '../utils/seo';
 
 export const AdminDashboard = () => {
+  usePageSeo({
+    title: 'Admin Master Console — Repara',
+    description: 'Protected Repara administration console for platform security, account verification, and service oversight.',
+    canonicalPath: '/admin',
+    noindex: true,
+  });
+
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [users, setUsers] = useState<User[]>([]);
@@ -46,7 +54,7 @@ export const AdminDashboard = () => {
       try {
         const [allUsers, allGigs] = await Promise.all([
           backend.getUsers(),
-          backend.getAllGigsAdmin()
+          backend.getAllGigsAdmin(),
         ]);
         setUsers(allUsers.filter(u => u.role !== 'admin'));
         setGigs(allGigs);
@@ -58,6 +66,12 @@ export const AdminDashboard = () => {
     };
     fetchData();
   }, [user, navigate]);
+
+  const usersById = useMemo(() => {
+    const map = new Map<string, User>();
+    for (const u of users) map.set(u.id, u);
+    return map;
+  }, [users]);
 
   if (!user || user.role !== 'admin' || loading) return null;
 
@@ -97,7 +111,7 @@ export const AdminDashboard = () => {
     const q = searchQuery.toLowerCase();
     const title = (g.title_en + ' ' + g.title_fr).toLowerCase();
     const cat = (g.category_en + ' ' + g.category_fr).toLowerCase();
-    const seller = users.find(u => u.id === g.sellerId);
+    const seller = usersById.get(g.sellerId) || g.seller;
     const sellerName = (seller?.username || seller?.companyName || '').toLowerCase();
     return title.includes(q) || cat.includes(q) || sellerName.includes(q);
   });
@@ -239,7 +253,7 @@ export const AdminDashboard = () => {
                <p className="text-xs sm:text-sm text-cream/60">Platform Security, Verification Gateway & Gig Governance</p>
              </div>
           </div>
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
             {mainTab !== 'gigs' && (
               <button 
                 onClick={handleDownloadCSV}
@@ -528,7 +542,7 @@ export const AdminDashboard = () => {
                   </thead>
                   <tbody>
                     {filteredGigs.map(g => {
-                      const seller = users.find(u => u.id === g.sellerId);
+                      const seller = usersById.get(g.sellerId) || g.seller;
                       return (
                         <tr key={g.id} className="border-b border-cream/5 hover:bg-white/5 transition-colors">
                           <td className="py-4 pl-4 flex items-center gap-3">
