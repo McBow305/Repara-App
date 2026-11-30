@@ -79,7 +79,9 @@ export function logSecurityEvent(
     path: req?.originalUrl || req?.path,
     details: safeDetails,
   };
-  console.info(`[SECURITY AUDIT] [${eventType}] from ${ip}:`, JSON.stringify(safeDetails));
+  if (eventType === 'UNHANDLED_EXCEPTION') {
+    console.error(`[SERVER EXCEPTION] from ${ip}:`, JSON.stringify(safeDetails));
+  }
   try {
     fs.appendFileSync(AUDIT_LOG_FILE, JSON.stringify(entry) + '\n', 'utf-8');
   } catch {
