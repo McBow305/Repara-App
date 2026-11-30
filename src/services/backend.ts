@@ -14,6 +14,8 @@ import {
   VerificationLabel,
 } from './types';
 
+import { safeMediaSrc, safeWebsiteHref } from '../utils/urlSafety';
+
 const MOCK_CATEGORIES = {
   en: [
     'Plumber',
@@ -43,18 +45,46 @@ const MOCK_CATEGORIES = {
   ],
 };
 
-// In-memory session token fallback alongside HttpOnly cookies (never stored in localStorage)
+// In-memory session and CSRF tokens alongside HttpOnly cookies (never stored in localStorage)
 let memorySessionToken = '';
 let memoryAdminToken = '';
+let memoryCsrfToken = '';
 
-export function setMemoryTokens(token?: string, adminToken?: string) {
+export function setMemoryTokens(token?: string, adminToken?: string, csrfToken?: string) {
   if (token !== undefined) memorySessionToken = token;
   if (adminToken !== undefined) memoryAdminToken = adminToken;
+  if (csrfToken !== undefined) memoryCsrfToken = csrfToken;
 }
 
 export function clearMemoryTokens() {
   memorySessionToken = '';
   memoryAdminToken = '';
+  memoryCsrfToken = '';
+}
+
+function readCsrfCookie(): string {
+  if (typeof document === 'undefined' || !document.cookie) return '';
+  for (const part of document.cookie.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === 'repara_csrf') {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+export function getCsrfHeaders(): Record<string, string> {
+  const csrf = memoryCsrfToken || readCsrfCookie();
+  return {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+  };
 }
 
 const getApiBase = () => (typeof window !== 'undefined' ? '' : 'http://localhost:3000');
@@ -63,6 +93,7 @@ const getAuthHeaders = (): Record<string, string> => {
   const token = memoryAdminToken || memorySessionToken;
   return {
     'Content-Type': 'application/json',
+    ...getCsrfHeaders(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 };
@@ -97,10 +128,7 @@ function mapProfileToUser(row: any): User {
     row.username || row.company_name || row.companyName || 'User'
   )}&background=5C3A24&color=FAF3E7`;
   const rawPic = row.profile_pic || row.profilePic;
-  const profilePic =
-    rawPic && typeof rawPic === 'string' && rawPic.trim().length > 0
-      ? rawPic.trim()
-      : defaultAvatar;
+  const profilePic = safeMediaSrc(rawPic, defaultAvatar);
 
   return {
     id: row.id,
@@ -111,8 +139,8 @@ function mapProfileToUser(row: any): User {
     companyPhone: row.company_phone || row.companyPhone || '',
     hqLocation: row.hq_location || row.hqLocation || '',
     registrationNumber: row.registration_number || row.registrationNumber || '',
-    documentUrl: row.document_url || row.documentUrl || '',
-    websiteUrl: row.website_url || row.websiteUrl || '',
+    documentUrl: safeMediaSrc(row.document_url || row.documentUrl, ''),
+    websiteUrl: safeWebsiteHref(row.website_url || row.websiteUrl) || '',
     role: (row.role as UserRole) || 'individual',
     isVerified,
     verificationLabel,
@@ -207,6 +235,7 @@ export const backend = {
       const res = await apiFetch('/api/auth/session');
       if (res.ok) {
         const json = await res.json();
+        if (json.csrfToken) setMemoryTokens(undefined, undefined, json.csrfToken);
         return {
           authenticated: Boolean(json.authenticated),
           user: json.user ? mapProfileToUser(json.user) : null,
@@ -300,7 +329,7 @@ export const backend = {
       throw new Error(data.error || 'Failed to configure admin password.');
     }
     const adminTok = data.adminToken || data.token;
-    if (adminTok) setMemoryTokens(adminTok, adminTok);
+    if (adminTok || data.csrfToken) setMemoryTokens(adminTok, adminTok, data.csrfToken);
     return { user: mapProfileToUser(data.user) };
   },
 
@@ -366,9 +395,9 @@ export const backend = {
         const mapped = mapProfileToUser(data.user);
         if (mapped.role === 'admin') {
           const adminTok = data.adminToken || data.token || '';
-          if (adminTok) setMemoryTokens(adminTok, adminTok);
-        } else if (data.token) {
-          setMemoryTokens(data.token, undefined);
+          if (adminTok || data.csrfToken) setMemoryTokens(adminTok, adminTok, data.csrfToken);
+        } else if (data.token || data.csrfToken) {
+          setMemoryTokens(data.token, undefined, data.csrfToken);
         }
         return { user: mapped };
       }
@@ -439,7 +468,7 @@ export const backend = {
     if (!res.ok || !json.user) {
       throw new Error(json.error || 'Failed to create account.');
     }
-    if (json.token) setMemoryTokens(json.token, undefined);
+    if (json.token || json.csrfToken) setMemoryTokens(json.token, undefined, json.csrfToken);
     return mapProfileToUser(json.user);
   },
 
@@ -469,7 +498,7 @@ export const backend = {
     if (!res.ok || !json.user) {
       throw new Error(json.error || 'Failed to create business account.');
     }
-    if (json.token) setMemoryTokens(json.token, undefined);
+    if (json.token || json.csrfToken) setMemoryTokens(json.token, undefined, json.csrfToken);
     return mapProfileToUser(json.user);
   },
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Search, Sparkles, Clock, X, Trash2, ArrowUpRight } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useSpamGuard, HoneypotField, hasSuspiciousSpamContent } from '../utils/spamProtection';
+import { getCsrfHeaders } from '../services/backend';
 
 const RECENT_SEARCHES_KEY = 'repara_recent_searches';
 const MAX_RECENT_SEARCHES = 5;
@@ -102,6 +103,7 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
           credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
+            ...getCsrfHeaders(),
           },
           body: JSON.stringify({ query: query.trim(), locale, _spam: spam.getSpamPayload() }),
         });

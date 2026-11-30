@@ -512,8 +512,9 @@ export const SellerDashboard = () => {
             setRatingModalOpen(false);
             setRatingOrderId(null);
           }} 
-          onSubmit={(rating, review) => {
-            console.log("Seller Rating:", rating, review, "for buyer on order", ratingOrderId);
+          onSubmit={(_rating, _review) => {
+            setRatingModalOpen(false);
+            setRatingOrderId(null);
           }} 
         />
       )}

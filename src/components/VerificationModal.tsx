@@ -111,6 +111,20 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
   const handleIdFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, side: 'front' | 'back') => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type)) {
+      setErrorMessage(
+        locale === 'en'
+          ? 'Only JPG, PNG, or WebP images are accepted for ID upload.'
+          : 'Seules les images JPG, PNG ou WebP sont acceptées.'
+      );
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMessage(locale === 'en' ? 'Image must be under 5MB.' : 'Image inférieure à 5 Mo requise.');
+      e.target.value = '';
+      return;
+    }
     try {
       setLoading(true);
       const compressed = await compressImage(file);

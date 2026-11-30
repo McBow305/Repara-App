@@ -6,6 +6,13 @@ import { backend } from '../services/backend';
 import { Check, X, ShieldAlert, FileText, Trash2, Ban, Download, ArrowUpDown, Verified, Layers, Eye, ExternalLink } from 'lucide-react';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
 import { usePageSeo } from '../utils/seo';
+import { safeMediaSrc } from '../utils/urlSafety';
+
+function csvSafeCell(value: unknown): string {
+  const str = String(value ?? '').replace(/"/g, '""');
+  const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${neutralized}"`;
+}
 
 export const AdminDashboard = () => {
   usePageSeo({
@@ -122,13 +129,13 @@ export const AdminDashboard = () => {
   const handleDownloadCSV = () => {
     const headers = ['ID', 'Role', 'Name', 'Contact', 'Verification Status', 'Suspended', 'Date Joined'];
     const rows = filteredUsers.map(u => [
-      u.id, 
-      u.role, 
-      u.role === 'business' ? `"${u.companyName}"` : `"${u.username}"`, 
-      u.role === 'business' ? `"${u.email}"` : `"${u.phone}"`, 
-      u.verificationLabel, 
-      u.isSuspended ? 'Yes' : 'No', 
-      u.createdAt || ''
+      csvSafeCell(u.id),
+      csvSafeCell(u.role),
+      csvSafeCell(u.role === 'business' ? u.companyName : u.username),
+      csvSafeCell(u.role === 'business' ? u.email : u.phone),
+      csvSafeCell(u.verificationLabel),
+      csvSafeCell(u.isSuspended ? 'Yes' : 'No'),
+      csvSafeCell(u.createdAt || '')
     ]);
     
     const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
@@ -689,8 +696,12 @@ export const AdminDashboard = () => {
                     <div>
                       <h4 className="text-xs font-bold text-cream/60 mb-2">Business License / Document</h4>
                       <div className="h-40 bg-white/5 rounded-xl border border-cream/10 overflow-hidden flex items-center justify-center p-2">
-                        {inspectUser.documentUrl ? (
-                          <img src={inspectUser.documentUrl} alt="Document" className="max-h-full object-contain" />
+                        {safeMediaSrc(inspectUser.documentUrl) ? (
+                          safeMediaSrc(inspectUser.documentUrl).startsWith('data:application/pdf') ? (
+                            <span className="text-xs text-gold font-semibold">PDF Document Attached</span>
+                          ) : (
+                            <img src={safeMediaSrc(inspectUser.documentUrl)} alt="Document" className="max-h-full object-contain" />
+                          )
                         ) : (
                           <span className="text-xs text-cream/40">No document uploaded</span>
                         )}
@@ -701,8 +712,8 @@ export const AdminDashboard = () => {
                 <div>
                   <h4 className="text-xs font-bold text-cream/60 mb-2">National ID (Front)</h4>
                   <div className="h-40 bg-white/5 rounded-xl border border-cream/10 overflow-hidden flex items-center justify-center p-2">
-                    {inspectUser.idImages?.front ? (
-                      <img src={inspectUser.idImages.front} alt="ID Front" className="max-h-full object-contain" />
+                    {safeMediaSrc(inspectUser.idImages?.front) ? (
+                      <img src={safeMediaSrc(inspectUser.idImages?.front)} alt="ID Front" className="max-h-full object-contain" />
                     ) : (
                       <span className="text-xs text-cream/40">No front ID uploaded</span>
                     )}
@@ -711,21 +722,21 @@ export const AdminDashboard = () => {
                 <div>
                   <h4 className="text-xs font-bold text-cream/60 mb-2">National ID (Back)</h4>
                   <div className="h-40 bg-white/5 rounded-xl border border-cream/10 overflow-hidden flex items-center justify-center p-2">
-                    {inspectUser.idImages?.back ? (
-                      <img src={inspectUser.idImages.back} alt="ID Back" className="max-h-full object-contain" />
+                    {safeMediaSrc(inspectUser.idImages?.back) ? (
+                      <img src={safeMediaSrc(inspectUser.idImages?.back)} alt="ID Back" className="max-h-full object-contain" />
                     ) : (
                       <span className="text-xs text-cream/40">No back ID uploaded</span>
                     )}
                   </div>
                 </div>
-                {inspectUser.selfieVideo ? (
+                {safeMediaSrc(inspectUser.selfieVideo) ? (
                   <div className="md:col-span-2">
                     <h4 className="text-xs font-bold text-cream/60 mb-2 flex items-center justify-between">
                       <span>Live 5-Second Facial Scan Video</span>
                       <span className="text-[11px] text-amber-400 font-medium">Will be permanently deleted from database once accepted</span>
                     </h4>
                     <div className="bg-white/5 rounded-xl border border-cream/10 p-2 flex justify-center">
-                      <video src={inspectUser.selfieVideo} controls className="max-h-52 rounded-lg" />
+                      <video src={safeMediaSrc(inspectUser.selfieVideo)} controls className="max-h-52 rounded-lg" />
                     </div>
                   </div>
                 ) : inspectUser.isVerified ? (

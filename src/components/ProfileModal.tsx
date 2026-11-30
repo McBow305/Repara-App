@@ -165,8 +165,18 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type)) {
+        setFileError(
+          locale === 'en'
+            ? 'Only JPG, PNG, or WebP images are permitted.'
+            : 'Seules les images JPG, PNG ou WebP sont autorisées.'
+        );
+        e.target.value = '';
+        return;
+      }
       if (file.size > 5 * 1024 * 1024) { 
         setFileError(locale === 'en' ? 'File too large (Max 5MB)' : 'Fichier trop volumineux (Max 5MB)');
+        e.target.value = '';
         return;
       }
       setFileError('');

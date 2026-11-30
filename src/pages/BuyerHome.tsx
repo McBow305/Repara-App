@@ -716,8 +716,9 @@ export const BuyerHome = () => {
             setRatingModalOpen(false);
             setRatingOrderId(null);
           }} 
-          onSubmit={(rating, review) => {
-            console.log("Submitted Rating:", rating, review, "for order", ratingOrderId);
+          onSubmit={(_rating, _review) => {
+            setRatingModalOpen(false);
+            setRatingOrderId(null);
           }} 
         />
       )}

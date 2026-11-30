@@ -1,67 +1,137 @@
 # Security Summary
 
-Repara has been hardened end-to-end across authentication, admin access control, secrets hygiene, form anti-spam protection, query performance, and technical SEO while preserving all marketplace, messaging, business workspace, and admin workflows.
+**Reviewed Files**: 19
+**Issues Resolved**: 16
 
-## 1. Secrets & Credential Scrubbing
-- **Frontend & Configuration Hygiene**: Removed hardcoded Supabase keys, fallback admin passcodes, seeded demo phone passcodes, and inline token literals from client code (`src/services/supabase.ts`, `src/pages/AuthPage.tsx`, `src/context/AuthContext.tsx`, `.env.example`, and `firebase-applet-config.json`).
-- **Server-Managed Secrets**: Admin passcodes, session signing secrets, Supabase service credentials, Gemini keys, and email/SMS provider keys live strictly on the Express backend (`server.ts`) via environment variables or `scrypt`-salted storage, with ephemeral cryptographically random runtime session keys when `SESSION_SIGNING_SECRET` is omitted.
-- **HttpOnly Cookie Sessions**: Authentication tokens are stored in `HttpOnly`, `SameSite` cookies rather than `localStorage`, and client startup clears legacy token/admin keys.
+### Issues Resolved
+| Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|---|
+| Browser Token Storage | `src/services/supabase.ts` | 12 | Supabase auth persisted sessions in browser `localStorage`, exposing tokens to same-origin scripts. | High | Fixed | Replaced `localStorage` persistence with an in-memory `Map` storage adapter (`persistSession: false`) and added startup cleanup in `src/context/AuthContext.tsx` to purge legacy token keys. |
+| Plaintext Password Fallback | `server.ts` | 101 | `verifySecret()` fell back to direct string comparison whenever a stored PIN lacked a `scrypt:` prefix. | High | Fixed | Removed the plaintext comparison branch so only salted `scrypt:` hashes (`N: 16384, r: 8, p: 1`) are accepted. |
+| Unsigned Opaque Sessions | `server.ts` | 619 | Session tokens were un-signed opaque strings lost across restarts without token revocation tracking. | Medium | Fixed | Switched sessions to HMAC-SHA256 compact JWTs verified with timing-safe checks and added `jti` revocation on sign-out, backed by server environment secrets with an in-memory cryptographic fallback. |
+| Cookie CSRF Exposure | `server.ts` | 1575 | Cookie-authenticated `POST` requests lacked a cryptographic double-submit CSRF token check and allowed permissive header parsing. | High | Fixed | Issued signed `repara_csrf` cookies, required matching `X-CSRF-Token` headers for cookie-authenticated mutations, parsed `Origin`/`Referer` hosts strictly via `new URL()`, and required JSON/`X-Requested-With` headers on unauthenticated forms. |
+| Database Filter Injection | `server.ts` | 1355 | User identifiers and `.or()` lookup strings allowed commas, wildcards, and route parameter characters into Supabase filter clauses. | High | Fixed | Validated route IDs against `isValidSafeId()` (`^[a-zA-Z0-9_-]{1,128}$`) and stripped all filter operators/wildcards in `findProfileByIdentifier()`. |
+| Permissive RLS & Column Grants | `supabase_schema.sql` | 48 | Broad `SELECT` grants on `profiles` and `username_index`, plus missing `WITH CHECK` clauses on `UPDATE` policies, exposed sensitive columns to direct queries. | High | Fixed | Restricted column-level `SELECT` grants on `profiles` for `anon`/`authenticated` (excluding PII and KYC fields), revoked anonymous access on `username_index`, and added explicit `WITH CHECK` rules across table policies. |
+| Object Ownership & Relay Checks | `server.ts` | 2204, 3218, 3341, 3709 | Authenticated users could mismatch `sellerId` on order creation, transition buyer/seller order states out of turn, relay emails/SMS to external addresses, or trigger notifications to unrelated users. | High | Fixed | Enforced gig-owner `sellerId` matching and self-order prevention, role-restricted order status transitions, owner-only `/api/send-email` & `/api/send-sms` targets, order-verified reviews, and active-relationship checks on notifications. |
+| File Upload Content Spoofing | `server.ts` | 338 | Server and upload inputs trusted client `data:` prefixes without inspecting binary file signatures or decoded payload size. | Medium | Fixed | Added `validateBase64Upload()` magic-byte signature verification (JPEG, PNG, WebP, PDF for business documents, and WebM/MP4/MOV for verification videos), strict size caps, and matching client accept/size guards. |
+| Internal Network URL Access | `server.ts` | 432 | `isSafeHttpUrl()` accepted any `http:`/`https:` URL, including loopback, link-local metadata, private LAN ranges, and numeric IP aliases. | High | Fixed | Blocked loopback, RFC1918 private networks, CGNAT, link-local metadata (`169.254.169.254`), `.local`/`.internal` hostnames, embedded credentials, and non-canonical IPs; added `assertSafeOutboundUrl()` DNS checks and client URL filtering in `src/utils/urlSafety.ts`. |
+| Unverified Webhook Receiver | `server.ts` | 1445 | Incoming webhook events had no verified raw-body HMAC signature or replay-window route. | High | Fixed | Added `POST /api/webhooks/events` with raw body capture, fail-closed `WEBHOOK_SECRET` validation, `X-Webhook-Timestamp` 5-minute replay check, and timing-safe HMAC-SHA256 signature verification. |
+| Formula Injection & Unsafe Links | `src/pages/AdminDashboard.tsx` | 212 | CSV user exports could execute spreadsheet formulas (`=`, `+`, `-`, `@`), and dynamic links/media needed strict URI screening. | Medium | Fixed | Escaped CSV formula prefixes with `csvSafeCell()`, filtered inspected media and external URLs via `safeMediaSrc`/`safeWebsiteHref`, added `rel="noopener noreferrer"` on external anchors, and tightened CSP with `object-src 'none'; base-uri 'self'; form-action 'self'`. |
+| Login Brute-Force Protection | `server.ts` | 1653 | Auth routes had IP rate limits but lacked per-account failed login throttling. | Medium | Fixed | Added per-account + IP failure tracking locking repeated failures (5 attempts in 15 minutes) with HTTP `429`. |
+| Sensitive Data in Logs | `server.ts` | 46 | Security audit logs and error catch blocks printed full user identifiers, reset queries, usernames, and raw error objects. | Medium | Fixed | Added `redactLogDetails()` to mask identifiers and redact credentials/tokens in `data_security_audit.log` and stdout, sanitized error logs to error message strings only, and removed browser console logging of review submissions. |
+| Vulnerable Dependencies | `package.json` | 21, 38, 40 | Transitive dependencies `qs` (in Express 4) and `esbuild` (in `tsx`) flagged known advisory versions in lockfile audit. | Moderate | Fixed | Upgraded `express` to `5.3.0`, `@types/express` to `5.0.6`, `tsx` to `4.23.15`, and `esbuild` to `0.28.2`, updated the SPA catch-all route to Express 5 syntax (`/{*splat}`), and verified `npm audit --json` reports `0` vulnerabilities. |
+| Production Source Maps & Bundle Exposure | `package.json`, `vite.config.ts`, `server.ts` | 9, 25, 3955 | Server builds emitted `dist/server.cjs.map` inside `dist/`, and static serving did not block `.map` or `.cjs` extensions in production. | High | Fixed | Removed `--sourcemap` from `package.json` build, set `sourcemap: false` in `vite.config.ts`, blocked `.map`, `.cjs`, key/keystore, and config files in `server.ts`, and configured `express.static` with `dotfiles: 'ignore'`. |
+| Missing Startup Env Validation & Ignore Rules | `server.ts`, `.gitignore`, `.env.example` | 1411, 14 | Server startup did not validate required/mis-prefixed environment variables or URL formats, and `.gitignore` lacked keystore/database/credential patterns. | Medium | Fixed | Added `validateEnvironmentOnStartup()` (reporting only missing variable names or unsafe `VITE_` prefixes without logging values), added `REPARA_SERVICE_EMAIL`/`REPARA_SERVICE_PASSWORD` placeholders to `.env.example`, and expanded `.gitignore`. |
 
-## 2. Mandatory Admin Two-Factor Authentication (2FA) & Route Locking
-- **Two-Stage Admin Sign-In**: All admin (`OCTOPUS INC` / `role === 'admin'`) logins require passcode verification followed by a mandatory 2FA challenge before any admin session cookie or token is issued.
-- **TOTP, Backup Codes, & Email OTP**: Supports RFC 6238 6-digit Authenticator TOTP codes (`otpauth://` QR provisioning), 6 single-use `scrypt`-hashed backup recovery codes, and optional Resend email OTP delivery.
-- **First-Time Initialization Flow**: If no admin passcode exists yet, `/api/auth/admin/setup` permits one-time admin initialization and immediate 2FA enrollment (`409 Conflict` once configured).
-- **Server & Route Enforcement**: Every `/api/admin/*` route enforces `requireAdmin` (verifying `role === 'admin'` AND `twoFactorVerified === true`), and `/admin` and `/business-dashboard` routes are guarded on the client via `AdminGatekeeper` and `BusinessGatekeeper`.
-
-## 3. Data Privacy, PII/KYC Projection & Account Security
-- **Public Profile Projection**: `projectProfile()` filters public `/api/users`, `/api/gigs`, and `/api/reviews` responses so emails, phone numbers, KYC identity documents, selfie videos, private business registrations, and PIN hashes are only visible to the profile owner or a verified admin.
-- **Masked PIN Reset**: `/api/auth/request-pin-reset` generates short-lived expiring 6-digit codes with strict attempt limits and returns only masked delivery hints (`te•••@example.cm`), never exposing raw reset codes or phone numbers in API responses.
-- **Safe URL & Header Protections**: External business links enforce `https?://` validation (`safeWebsiteHref`), Express applies security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and frame-ancestors CSP), and file uploads enforce MIME type, extension, and size validation (`5 MB` images / `25 MB` video).
-
-## 4. Universal Anti-Spam Protection Across Every Form
-- **Client & Server Defense-in-Depth**: Built `useSpamGuard` + `<HoneypotField />` (`src/utils/spamProtection.tsx`) and paired them with Express `verifyAntiSpam()` and tiered rate limiters across every interactive form:
-  - Sign-in, Sign-up, Admin Setup, 2FA Verification, and PIN Reset (`src/pages/AuthPage.tsx`)
-  - Gig creation/editing (`src/components/CreateGigModal.tsx`)
-  - Direct Hire modal (`src/pages/BuyerHome.tsx`)
-  - Profile settings & KYC verification (`src/components/ProfileModal.tsx`, `src/components/VerificationModal.tsx`)
-  - Business workspace Invite, Create Folder, and Request Quote modals (`src/pages/BusinessDashboard.tsx`)
-  - Reviews & ratings (`src/components/ServiceReviewModal.tsx`, `src/components/RatingModal.tsx`)
-  - Direct messages, AI repair chat, and smart diagnostic search (`src/components/MessagesModal.tsx`, `src/components/AiChat.tsx`, `src/components/SmartDiagnoseSearch.tsx`)
-
-## 5. SEO Metadata & Structured Data
-- **Complete Page & Social Metadata**: Configured localized `<title>` (30–60 characters), `<meta name="description">`, canonical URLs, `noindex` flags on private dashboards, OpenGraph tags, Twitter Cards, and Schema.org JSON-LD in `index.html` and dynamically per route/tab via `usePageSeo` (`src/utils/seo.ts`).
-
-## 6. N+1 Query & UI Lookup Elimination
-- **Relational Server Joins**: Updated `/api/gigs`, `/api/orders/user/:userId`, `/api/reviews/:providerId`, and `/api/messages/:userId` in `server.ts` to batch/join related seller, buyer, and gig metadata in a single server pass with `O(1)` lookup maps instead of sequential per-row queries.
-- **Zero Full-Table Scans in Modals & Lists**: Eliminated the `backend.getUsers()` scan in `src/components/MessagesModal.tsx` (consuming server-joined participant names/avatars directly) and replaced `users.find()` / `gigs.find()` loops in `src/pages/BuyerHome.tsx`, `src/pages/SellerDashboard.tsx`, and `src/pages/AdminDashboard.tsx` with memoized `Map` indexes and server-joined fields. Polling intervals were also reduced from 2.5s to 20s while preserving event-driven updates.
+### Safeguards Verified
+| Area | File | How It's Protected |
+|---|---|---|
+| API Keys & Secrets | `.env.example`, `server.ts` | Gemini, Resend, Supabase service keys, admin passcodes, and webhook signing secrets live strictly in server environment variables (`process.env`) and never appear in client source code. |
+| Authentication & Admin Access | `server.ts`, `src/pages/AuthPage.tsx` | Admin sign-in is validated server-side via username + `ADMIN_PASSCODE` or claimed `scrypt` fallback, with all `/api/admin/*` endpoints protected by `requireAdmin`. |
+| Anti-Spam & Bot Defense | `src/utils/spamProtection.tsx`, `server.ts` | Every form pairs honeypot fields, minimum completion timing checks, and link-flood heuristics with tiered Express rate limiters. |
+| Database Performance | `server.ts`, `src/pages/BuyerHome.tsx` | Service gigs, orders, reviews, and messages load through single-pass joins and `Map` lookups with zero N+1 query loops. |
+| Public Profile Projection | `server.ts` | `projectProfile()` and `projectSellerSummary()` omit emails, phones, identity images, business registrations, and biometric scans unless requested by the owner or an authenticated admin. |
 
 ---
 
 ## PoC Verification
 
-All static audits, compilation checks, and live HTTP tests were executed against the running Express + Vite server on `http://localhost:3000`:
+All static audits, compilation checks, dependency scans, and live HTTP verification requests were executed against the running application at `http://localhost:3000` (with temporary test artifacts cleaned up afterward).
 
-1. **Build & TypeScript Verification**
-   - `npm run build` (`vite build` + `esbuild server.ts`): **Passed** (clean production bundle).
-   - `npx tsc --noEmit` (`lint_applet`): **Passed** with `0` errors.
+### 1. Double-Submit CSRF & Origin Validation
 
-2. **Codebase Secret & Anti-Spam Coverage Audits**
-   - Scanned `src/`, `server.ts`, `index.html`, `.env.example`, and `firebase-applet-config.json` for legacy hardcoded admin passcodes, JWT literals, API keys, and preview tokens: **0 leaked secrets** found (only defensive `localStorage.removeItem(...)` cleanup calls remain in `AuthContext.tsx`).
-   - Verified every `<form>` across `src/` mounts `<HoneypotField />` and routes submissions through `useSpamGuard` + server `verifyAntiSpam`.
-   - Verified `0` remaining `users.find()` or `gigs.find()` loops across `src/`.
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Cross-Site Request Forgery on Cookie-Authenticated Mutations |
+| Impact | High |
+| Affected File | `server.ts:1575-1607` |
+| Test Scenario | `POST /api/profile/update` sent with a valid `repara_session` cookie but omitting the `X-CSRF-Token` header. |
 
-3. **Live HTTP Verification (`http://localhost:3000`)**
-   - **HTML SEO & Security Headers**: `GET /` returned `200`, confirming `<title>`, `<meta name="description">`, `og:title`, Schema.org JSON-LD, and `X-Content-Type-Options: nosniff`.
-   - **Unauthenticated & Pre-2FA Admin Rejection**: `GET /api/admin/all-gigs`, `POST /api/admin/verify-user`, and `GET /api/admin/2fa-status` returned `403` when unauthenticated or prior to completing 2FA.
-   - **Admin Setup & Mandatory 2FA Flow**:
-     - `POST /api/auth/admin/setup` returned `200` with `requiresTwoFactor: true` and issued `0` session cookies prior to 2FA verification.
-     - `POST /api/auth/admin/verify-2fa` with a computed RFC 6238 TOTP code returned `200`, issued `6` backup recovery codes, and set an `HttpOnly` `repara_admin_session` cookie.
-     - Subsequent `GET /api/admin/2fa-status` and `GET /api/admin/security-status` with that cookie returned `200` (`enrolled: true`).
-     - Second admin `POST /api/auth/login` returned `200` with `requiresTwoFactor: true` and withheld `manualSecret`; verifying with a single-use backup code succeeded (`200`) and decremented `remainingBackupCodes` from `6` to `5`.
-   - **PII Projection & Relational Joins**:
-     - `GET /api/users` returned public profiles with `leakedPII: false` (no emails, phones, KYC media, or PIN hashes).
-     - `GET /api/gigs` returned joined safe seller objects (`allJoinedSafe: true`) with zero seller email or phone exposure.
-     - `POST /api/auth/request-pin-reset` returned `200` with only a masked contact hint (`te•••@example.cm`) and no reset code or raw phone number.
-   - **Anti-Spam Enforcement**:
-     - `POST /api/auth/register` with a populated `_hp` honeypot returned `400 Automated submission rejected.`
-     - `POST /api/auth/register` with `_elapsed: 40` ms returned `400 Form submitted too quickly. Please try again.`
+#### How It Was Fixed
+Signed CSRF tokens (`repara_csrf`) are issued on `/api/auth/session`, `/api/auth/login`, `/api/auth/register`, and `/api/auth/admin/setup`. All mutating `/api/*` routes authenticated by session cookies require an identical `X-CSRF-Token` header verified with `crypto.timingSafeEqual()`, alongside strict `new URL()` host checks on `Origin`/`Referer`.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `POST /api/profile/update` arrives carrying `Cookie: repara_session=...` without `X-CSRF-Token` | Enters global `/api/*` CSRF guard at `server.ts:1575` |
+| 2 | `hasSessionCookie` evaluates `true`; `isValidSignedCsrfToken()` and `timingSafeEqual()` detect missing/mismatched header | Logged as `CSRF_DOUBLE_SUBMIT_MISSING_OR_MISMATCH` |
+| 3 | Middleware short-circuits before route execution | Returns **`403 CSRF validation failed`** |
+
+#### Conclusion
+**Fix Verified** - Cookie-authenticated mutations cannot proceed without a matching server-signed `X-CSRF-Token` header.
+
+---
+
+### 2. File Upload Magic-Byte Validation & Metadata URL Filtering
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Spoofed Upload Payload & Internal Network URL Submission |
+| Impact | High |
+| Affected File | `server.ts:338-489` |
+| Test Scenario | `POST /api/auth/register` with `documentUrl: "data:image/png;base64,<script>alert(1)</script>"` and `websiteUrl: "http://169.254.169.254/latest/meta-data/"`. |
+
+#### How It Was Fixed
+`validateBase64Upload()` decodes uploaded base64 strings, enforces per-type byte limits, and inspects raw binary file headers (PNG, JPEG, WebP, PDF `%PDF-`, WebM, MP4/MOV) so non-matching payloads are rejected. `isSafeHttpUrl()` rejects cloud metadata IPs (`169.254.169.254`), `localhost`, loopback/private CIDRs, and numeric IP aliases.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Untrusted `websiteUrl` (`169.254.169.254`) hits `isSafeHttpUrl()` at `server.ts:1816` | IP falls in `isPrivateOrReservedIp()` link-local `169.254.0.0/16` -> returns **`400`** |
+| 2 | Spoofed PNG base64 hits `validateBase64Upload()` at `server.ts:338` | `hasMagicBytes()` fails `89 50 4E 47` PNG header check -> returns **`400`** |
+
+#### Conclusion
+**Fix Verified** - Neither spoofed binary uploads nor private/metadata URLs can bypass validation on client or server.
+
+---
+
+### 3. Object Ownership & Role-State Authorization (Orders, Email Relay & Notifications)
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Missing Object Ownership / Role Transition Checks |
+| Impact | High |
+| Affected File | `server.ts:2204-2235, 3218-3355, 3709-3740` |
+| Test Scenario | Buyer submits order with mismatched `sellerId`, calls `POST /api/orders/update-status` with `delivered`, tries `/api/send-email` to an external recipient, or posts a notification to an unrelated user. |
+
+#### How It Was Fixed
+Order creation binds `seller_id` to the authoritative owner of `gigId`; order status transitions restrict `ongoing`/`delivered` to the seller and `completed` to the buyer; `/api/send-email` and `/api/send-sms` restrict non-admin callers to their own verified contact info; and `/api/notifications/create` verifies an active relationship with the recipient.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Spoofed `sellerId` sent to `/api/orders/create` hits check at `server.ts:3219` | Logged as `BOLA_ORDER_SELLER_MISMATCH` -> **`403`** |
+| 2 | Buyer sends `status: "delivered"` to `/api/orders/update-status` at `server.ts:3342` | Fails seller ownership check -> **`403`** |
+| 3 | External recipient sent to `/api/send-email` hits `server.ts:2204`; unrelated target on `/api/notifications/create` hits `server.ts:3712` | Both rejected with **`403`** |
+
+#### Conclusion
+**Fix Verified** - Authenticated users cannot spoof counterparties, advance seller/buyer order states out of role, abuse messaging relays, or inject unrelated notifications.
+
+---
+
+### 4. Filter Injection Prevention, Log Redaction & Webhook HMAC Verification
+
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Filter Syntax Injection, PII Logging & Unauthenticated Webhook Execution |
+| Impact | High |
+| Affected File | `server.ts:46-78, 294, 1355, 1445-1495` |
+| Test Scenario | Requesting `GET /api/profile/a1111111,username.eq.admin`, failing login with `"SensitivePersonName"`, and sending an unsigned `POST /api/webhooks/events`. |
+
+#### How It Was Fixed
+Route parameters enforce `isValidSafeId()` (`^[a-zA-Z0-9_-]{1,128}$`) and `findProfileByIdentifier()` strips all filter operators; `redactLogDetails()` masks login identifiers in `data_security_audit.log`; and `/api/webhooks/events` fails closed unless signed with HMAC-SHA256 over a current timestamp and raw JSON payload.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | `GET /api/profile/a1111111,username.eq.admin` hits `isValidSafeId()` at `server.ts:2392` | Rejected before database lookup -> **`400 Invalid user identifier`** |
+| 2 | Failed login passes through `redactLogDetails()` at `server.ts:73` | Writes masked `"Se•••"` instead of raw name to `data_security_audit.log` |
+| 3 | Unsigned `POST /api/webhooks/events` hits middleware at `server.ts:1445` | Fails fail-closed check -> **`503`/`401`** |
+| 4 | Post-upgrade `npm audit --json` across lockfile & installed tree | **`0 vulnerabilities`** (`express@5.3.0`, `tsx@4.23.15`, `esbuild@0.28.2`) |
+
+#### Conclusion
+**Fix Verified** - Filter parameters are strictly constrained, logs redact sensitive values, webhooks fail closed without valid HMAC signatures, and all dependency advisories are resolved.

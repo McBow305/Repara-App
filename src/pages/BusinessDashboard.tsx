@@ -12,12 +12,7 @@ import { CAMEROON_REGIONS } from '../services/cameroonRegions';
 import { usePageSeo } from '../utils/seo';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
-function safeWebsiteHref(url?: string): string | null {
-  if (!url) return null;
-  const trimmed = url.trim();
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return null;
-}
+import { safeWebsiteHref } from '../utils/urlSafety';
 
 export const BusinessDashboard = () => {
   const { user, logout, updateUserContext } = useAuth();

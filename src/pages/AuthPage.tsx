@@ -421,8 +421,25 @@ export const AuthPage = () => {
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const allowedImages = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const allowedDocs = [...allowedImages, 'application/pdf'];
+    const allowed = field === 'documentUrl' ? allowedDocs : allowedImages;
+    if (!allowed.includes(file.type)) {
+      setError(
+        locale === 'en'
+          ? field === 'documentUrl'
+            ? 'Only JPG, PNG, WebP, or PDF documents are permitted.'
+            : 'Only JPG, PNG, or WebP ID photos are permitted.'
+          : field === 'documentUrl'
+          ? 'Seuls les fichiers JPG, PNG, WebP ou PDF sont autorisés.'
+          : 'Seules les photos JPG, PNG ou WebP sont autorisées.'
+      );
+      e.target.value = '';
+      return;
+    }
     if (file.size > 3 * 1024 * 1024) {
       setError(locale === 'en' ? 'File must be under 3MB' : 'Fichier inférieur à 3 Mo requis');
+      e.target.value = '';
       return;
     }
     const reader = new FileReader();

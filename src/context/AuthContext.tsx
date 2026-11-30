@@ -57,6 +57,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       localStorage.removeItem('repara_admin_user');
       localStorage.removeItem('repara_admin_token');
       localStorage.removeItem('repara_session_token');
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('sb-') && k.endsWith('-auth-token')) {
+          localStorage.removeItem(k);
+        }
+      }
     } catch {}
 
     const savedMode = localStorage.getItem('repara_mode') as AppMode;

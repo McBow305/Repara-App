@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { X, Send, Bot, User } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
+import { getCsrfHeaders } from '../services/backend';
 
 export const AiChat = ({ onClose }: { onClose: () => void }) => {
   const { locale } = useLanguage();
@@ -39,7 +40,7 @@ export const AiChat = ({ onClose }: { onClose: () => void }) => {
       const response = await fetch('/api/chat', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getCsrfHeaders() },
         body: JSON.stringify({ message: userMsg, history: currentHistory, _spam: spamCheck.spamMeta })
       });
       

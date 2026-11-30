@@ -3,6 +3,8 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import dns from 'dns/promises';
+import net from 'net';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import { Resend } from 'resend';
@@ -31,6 +33,36 @@ const ADMIN_USER_ID = '2fba3f19-0fca-4018-90e9-a51fca179bfc';
 // ==========================================
 // 2. SECURITY LOGGING & AUDIT TRAIL
 // ==========================================
+const SENSITIVE_LOG_KEY_RE =
+  /pass|pin|secret|token|cookie|authorization|jwt|signature|code|email|phone|query|identifier|id_images|selfie|document|address/i;
+
+function maskLogIdentifier(val: string): string {
+  const clean = val.trim();
+  if (!clean) return '';
+  if (clean.length <= 2) return '••';
+  return `${clean.slice(0, 2)}•••`;
+}
+
+export function redactLogDetails(details: Record<string, any>): Record<string, any> {
+  const safe: Record<string, any> = {};
+  for (const [key, value] of Object.entries(details || {})) {
+    if (SENSITIVE_LOG_KEY_RE.test(key)) {
+      if (typeof value === 'string' && /identifier|query|username/i.test(key)) {
+        safe[key] = maskLogIdentifier(value);
+      } else {
+        safe[key] = '[REDACTED]';
+      }
+    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+      safe[key] = redactLogDetails(value);
+    } else if (typeof value === 'string') {
+      safe[key] = value.slice(0, 180);
+    } else {
+      safe[key] = value;
+    }
+  }
+  return safe;
+}
+
 export function logSecurityEvent(
   eventType: string,
   details: Record<string, any>,
@@ -38,15 +70,16 @@ export function logSecurityEvent(
 ) {
   const timestamp = new Date().toISOString();
   const ip = req?.ip || req?.socket?.remoteAddress || 'unknown';
+  const safeDetails = redactLogDetails(details);
   const entry = {
     timestamp,
     eventType,
     ip,
     method: req?.method,
     path: req?.originalUrl || req?.path,
-    details,
+    details: safeDetails,
   };
-  console.info(`[SECURITY AUDIT] [${eventType}] from ${ip}:`, JSON.stringify(details));
+  console.info(`[SECURITY AUDIT] [${eventType}] from ${ip}:`, JSON.stringify(safeDetails));
   try {
     fs.appendFileSync(AUDIT_LOG_FILE, JSON.stringify(entry) + '\n', 'utf-8');
   } catch {
@@ -57,25 +90,23 @@ export function logSecurityEvent(
 // ==========================================
 // 3. CRYPTOGRAPHIC PASSWORD HASHING
 // ==========================================
+const SCRYPT_OPTIONS: crypto.ScryptOptions = { N: 16384, r: 8, p: 1 };
+
 export function hashSecret(secret: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
-  const derivedKey = crypto.scryptSync(secret, salt, 64);
+  const derivedKey = crypto.scryptSync(secret, salt, 64, SCRYPT_OPTIONS);
   return `scrypt:${salt}:${derivedKey.toString('hex')}`;
 }
 
 export function verifySecret(secret: string, storedHash: string): boolean {
-  if (!storedHash || !secret) return false;
-  if (!storedHash.startsWith('scrypt:')) {
-    const secretBuf = Buffer.from(secret);
-    const storedBuf = Buffer.from(storedHash);
-    if (secretBuf.length !== storedBuf.length) return false;
-    return crypto.timingSafeEqual(secretBuf, storedBuf);
-  }
+  if (!storedHash || !secret || !storedHash.startsWith('scrypt:')) return false;
   const parts = storedHash.split(':');
   if (parts.length !== 3) return false;
   const [, salt, expectedHex] = parts;
+  if (!salt || !/^[a-f0-9]+$/i.test(expectedHex)) return false;
   const keyBuffer = Buffer.from(expectedHex, 'hex');
-  const derivedKey = crypto.scryptSync(secret, salt, keyBuffer.length);
+  if (keyBuffer.length === 0) return false;
+  const derivedKey = crypto.scryptSync(secret, salt, keyBuffer.length, SCRYPT_OPTIONS);
   return crypto.timingSafeEqual(keyBuffer, derivedKey);
 }
 
@@ -92,7 +123,7 @@ function writeJsonFile(filePath: string, data: unknown) {
   try {
     fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
   } catch (e) {
-    console.error(`Failed writing ${path.basename(filePath)}:`, e);
+    console.error(`Failed writing ${path.basename(filePath)}:`, e instanceof Error ? e.message : 'Write error');
   }
 }
 
@@ -148,7 +179,7 @@ function migrateLegacyPins(): void {
       writeJsonFile(USER_PINS_FILE, pins);
     }
   } catch (e) {
-    console.error('Failed to migrate pins:', e);
+    console.error('Failed to migrate pins:', e instanceof Error ? e.message : 'Migration error');
   }
 }
 
@@ -258,33 +289,202 @@ const isNonEmptyString = (v: unknown, maxLen: number): v is string =>
 const isValidEmail = (v: unknown): v is string =>
   typeof v === 'string' && v.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
+const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function isValidSafeId(v: unknown): v is string {
+  return typeof v === 'string' && SAFE_ID_REGEX.test(v);
+}
+
+function getRouteParam(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function hasMagicBytes(buf: Buffer, mime: string): boolean {
+  if (buf.length < 4) return false;
+  switch (mime) {
+    case 'image/jpeg':
+    case 'image/jpg':
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    case 'image/png':
+      return (
+        buf.length >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+      );
+    case 'image/webp':
+      return (
+        buf.length >= 12 &&
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    case 'application/pdf':
+      return buf.length >= 5 && buf.subarray(0, 5).toString('ascii') === '%PDF-';
+    case 'video/webm':
+      return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    case 'video/mp4':
+    case 'video/quicktime':
+      return buf.length >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp';
+    default:
+      return false;
+  }
+}
+
+export function validateBase64Upload(
+  dataUri: unknown,
+  opts: { allowPdf?: boolean; allowVideo?: boolean; maxBytes?: number } = {}
+): { ok: boolean; mime?: string; reason?: string } {
+  if (typeof dataUri !== 'string') return { ok: false, reason: 'Invalid upload payload.' };
+  const trimmed = dataUri.trim();
+  const match = trimmed.match(/^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\r\n]+)$/i);
+  if (!match) return { ok: false, reason: 'Invalid base64 data URI format.' };
+
+  const mime = match[1].toLowerCase();
+  const allowedMimes = new Set<string>(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+  if (opts.allowPdf) allowedMimes.add('application/pdf');
+  if (opts.allowVideo) {
+    allowedMimes.add('video/webm');
+    allowedMimes.add('video/mp4');
+    allowedMimes.add('video/quicktime');
+  }
+
+  if (!allowedMimes.has(mime)) {
+    return { ok: false, reason: 'Disallowed file MIME type.' };
+  }
+
+  const cleanB64 = match[2].replace(/\s+/g, '');
+  if (!cleanB64) return { ok: false, reason: 'Empty file upload.' };
+
+  const maxBytes =
+    opts.maxBytes ??
+    (mime.startsWith('video/')
+      ? 4.5 * 1024 * 1024
+      : mime === 'application/pdf'
+      ? 3.5 * 1024 * 1024
+      : 2.5 * 1024 * 1024);
+
+  const approxBytes = Math.floor((cleanB64.length * 3) / 4);
+  if (approxBytes > maxBytes) {
+    return { ok: false, reason: 'Uploaded file exceeds maximum allowed size.' };
+  }
+
+  const buf = Buffer.from(cleanB64, 'base64');
+  if (buf.length === 0 || buf.length > maxBytes) {
+    return { ok: false, reason: 'Decoded file exceeds size policy.' };
+  }
+
+  if (!hasMagicBytes(buf, mime)) {
+    return { ok: false, reason: 'File signature does not match declared MIME type.' };
+  }
+
+  return { ok: true, mime };
+}
+
 function isValidBase64Image(dataUri: unknown): boolean {
-  if (typeof dataUri !== 'string') return false;
-  return /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(dataUri);
+  return validateBase64Upload(dataUri, { allowPdf: false, allowVideo: false }).ok;
 }
 
 function isValidBase64Video(dataUri: unknown): boolean {
-  if (typeof dataUri !== 'string') return false;
-  return /^data:video\/(webm|mp4|quicktime);base64,/i.test(dataUri);
+  return validateBase64Upload(dataUri, { allowPdf: false, allowVideo: true }).ok;
 }
 
-function isSafeHttpUrl(rawUrl: unknown): boolean {
+function isPrivateOrReservedIp(ipRaw: string): boolean {
+  const ip = ipRaw.replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (!ip) return true;
+
+  if (ip.startsWith('::ffff:')) {
+    const mapped = ip.slice(7);
+    if (net.isIPv4(mapped)) return isPrivateOrReservedIp(mapped);
+  }
+
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 192 && b === 0) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  if (family === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // fc00::/7 ULA
+    if (/^fe[89ab][0-9a-f]/i.test(ip)) return true; // fe80::/10 link-local
+    if (ip.startsWith('ff')) return true; // multicast
+    return false;
+  }
+
+  return false;
+}
+
+export function isSafeHttpUrl(rawUrl: unknown): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return true;
+  if (trimmed.length > 2048 || /[\s\u0000-\u001f]/.test(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (!host) return false;
+    if (
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.arpa')
+    ) {
+      return false;
+    }
+    // Reject non-canonical integer / hex / octal IPv4 hosts
+    if (/^(0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(host)) return false;
+    if (net.isIP(host) && isPrivateOrReservedIp(host)) return false;
+    return true;
   } catch {
     return false;
   }
 }
 
-function isSafeMediaUrl(rawUrl: unknown): boolean {
+export async function assertSafeOutboundUrl(rawUrl: string): Promise<URL> {
+  if (!isSafeHttpUrl(rawUrl) || !rawUrl.trim()) {
+    throw new Error('Blocked unsafe outbound URL.');
+  }
+  const parsed = new URL(rawUrl.trim());
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) throw new Error('Blocked private or link-local IP target.');
+    return parsed;
+  }
+  const resolved = await dns.lookup(host, { all: true });
+  if (!resolved.length || resolved.some((entry) => isPrivateOrReservedIp(entry.address))) {
+    throw new Error('Blocked DNS resolution to private or internal address.');
+  }
+  return parsed;
+}
+
+function isSafeMediaUrl(
+  rawUrl: unknown,
+  opts: { allowPdf?: boolean; allowVideo?: boolean } = { allowVideo: true }
+): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return true;
-  if (isValidBase64Image(trimmed) || isValidBase64Video(trimmed)) return true;
+  if (trimmed.startsWith('data:')) {
+    return validateBase64Upload(trimmed, opts).ok;
+  }
   return isSafeHttpUrl(trimmed);
 }
 
@@ -351,16 +551,43 @@ function verifyAntiSpam(
 }
 
 // ==========================================
-// 6. SESSION, COOKIE & TOKEN MANAGEMENT
+// 6. JWT SESSION, CSRF & COOKIE MANAGEMENT
 // ==========================================
 interface ActiveSession {
   userId: string;
   role: string;
   username: string;
+  jti: string;
   expiresAt: number;
 }
 
-const activeSessions = new Map<string, ActiveSession>();
+const EPHEMERAL_JWT_SECRET = crypto.randomBytes(32).toString('hex');
+function getSessionJwtSecret(): string {
+  const configured = (
+    process.env.SESSION_SECRET ||
+    process.env.JWT_SECRET ||
+    process.env.SESSION_SIGNING_SECRET ||
+    ''
+  ).trim();
+  return configured || EPHEMERAL_JWT_SECRET;
+}
+
+const revokedSessionJtis = new Map<string, number>();
+
+function pruneRevokedJtis() {
+  const now = Date.now();
+  for (const [jti, exp] of revokedSessionJtis.entries()) {
+    if (now > exp) revokedSessionJtis.delete(jti);
+  }
+}
+
+function base64UrlEncode(input: Buffer | string): string {
+  return Buffer.from(input).toString('base64url');
+}
+
+function base64UrlDecodeToString(input: string): string {
+  return Buffer.from(input, 'base64url').toString('utf8');
+}
 
 export function issueSessionToken(
   userId: string,
@@ -368,26 +595,100 @@ export function issueSessionToken(
   username = '',
   _reserved = true
 ): string {
-  const prefix = role === 'admin' ? 'repara_adm_' : 'repara_usr_';
-  const token = prefix + crypto.randomBytes(32).toString('hex');
-  activeSessions.set(token, {
-    userId,
-    role,
-    username,
-    expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
-  });
-  return token;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expSec = nowSec + 7 * 24 * 60 * 60;
+  const headerB64 = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payloadB64 = base64UrlEncode(
+    JSON.stringify({
+      sub: userId,
+      role: role || 'individual',
+      username: sanitizeString(username, 80),
+      jti: crypto.randomUUID(),
+      iat: nowSec,
+      exp: expSec,
+    })
+  );
+  const signingInput = `${headerB64}.${payloadB64}`;
+  const sigB64 = crypto
+    .createHmac('sha256', getSessionJwtSecret())
+    .update(signingInput)
+    .digest('base64url');
+  return `${signingInput}.${sigB64}`;
 }
 
 export function verifySessionToken(token?: string): ActiveSession | null {
-  if (!token) return null;
-  const session = activeSessions.get(token);
-  if (!session) return null;
-  if (Date.now() > session.expiresAt) {
-    activeSessions.delete(token);
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  if (!headerB64 || !payloadB64 || !sigB64) return null;
+
+  try {
+    const header = JSON.parse(base64UrlDecodeToString(headerB64));
+    if (!header || header.alg !== 'HS256' || header.typ !== 'JWT') return null;
+
+    const signingInput = `${headerB64}.${payloadB64}`;
+    const expectedSigB64 = crypto
+      .createHmac('sha256', getSessionJwtSecret())
+      .update(signingInput)
+      .digest('base64url');
+
+    const providedBuf = Buffer.from(sigB64, 'utf8');
+    const expectedBuf = Buffer.from(expectedSigB64, 'utf8');
+    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+      return null;
+    }
+
+    const payload = JSON.parse(base64UrlDecodeToString(payloadB64));
+    if (!payload || !isNonEmptyString(payload.sub, 128) || !isNonEmptyString(payload.jti, 128)) {
+      return null;
+    }
+    if (typeof payload.exp !== 'number' || Date.now() >= payload.exp * 1000) {
+      return null;
+    }
+    if (revokedSessionJtis.has(payload.jti)) {
+      return null;
+    }
+
+    return {
+      userId: payload.sub,
+      role: typeof payload.role === 'string' ? payload.role : 'individual',
+      username: typeof payload.username === 'string' ? payload.username : '',
+      jti: payload.jti,
+      expiresAt: payload.exp * 1000,
+    };
+  } catch {
     return null;
   }
-  return session;
+}
+
+function revokeSessionToken(token?: string) {
+  if (!token) return;
+  const decoded = verifySessionToken(token);
+  if (decoded?.jti) {
+    revokedSessionJtis.set(decoded.jti, decoded.expiresAt);
+    if (revokedSessionJtis.size > 1000) pruneRevokedJtis();
+  }
+}
+
+function signCsrfTokenValue(nonce: string): string {
+  const sig = crypto
+    .createHmac('sha256', getSessionJwtSecret())
+    .update(`csrf:${nonce}`)
+    .digest('base64url');
+  return `${nonce}.${sig}`;
+}
+
+function isValidSignedCsrfToken(token: unknown): token is string {
+  if (typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [nonce, sig] = parts;
+  if (!nonce || !sig || nonce.length < 16) return false;
+  const expected = signCsrfTokenValue(nonce);
+  const a = Buffer.from(token, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 function parseCookies(req: express.Request): Record<string, string> {
@@ -408,6 +709,25 @@ function parseCookies(req: express.Request): Record<string, string> {
   return cookies;
 }
 
+function appendCookieHeader(res: express.Response, cookieValue: string) {
+  const existing = res.getHeader('Set-Cookie');
+  if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieValue]);
+  } else if (existing) {
+    res.setHeader('Set-Cookie', [String(existing), cookieValue]);
+  } else {
+    res.setHeader('Set-Cookie', [cookieValue]);
+  }
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  return (
+    req.secure ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    process.env.NODE_ENV === 'production'
+  );
+}
+
 function setSessionCookie(
   req: express.Request,
   res: express.Response,
@@ -415,32 +735,38 @@ function setSessionCookie(
   token: string,
   maxAgeSeconds = 7 * 24 * 60 * 60
 ) {
-  const isHttps =
-    req.secure ||
-    req.headers['x-forwarded-proto'] === 'https' ||
-    process.env.NODE_ENV === 'production';
-
   const parts = [
     `${name}=${encodeURIComponent(token)}`,
     'HttpOnly',
     'Path=/',
     `Max-Age=${maxAgeSeconds}`,
   ];
-  if (isHttps) {
+  if (isHttpsRequest(req)) {
     parts.push('SameSite=None', 'Secure', 'Partitioned');
   } else {
     parts.push('SameSite=Lax');
   }
+  appendCookieHeader(res, parts.join('; '));
+}
 
-  const existing = res.getHeader('Set-Cookie');
-  const nextVal = parts.join('; ');
-  if (Array.isArray(existing)) {
-    res.setHeader('Set-Cookie', [...existing, nextVal]);
-  } else if (existing) {
-    res.setHeader('Set-Cookie', [String(existing), nextVal]);
-  } else {
-    res.setHeader('Set-Cookie', [nextVal]);
+function ensureCsrfCookie(req: express.Request, res: express.Response): string {
+  const cookies = parseCookies(req);
+  if (isValidSignedCsrfToken(cookies.repara_csrf)) {
+    return cookies.repara_csrf;
   }
+  const csrfToken = signCsrfTokenValue(crypto.randomBytes(24).toString('base64url'));
+  const parts = [
+    `repara_csrf=${encodeURIComponent(csrfToken)}`,
+    'Path=/',
+    `Max-Age=${7 * 24 * 60 * 60}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  appendCookieHeader(res, parts.join('; '));
+  return csrfToken;
 }
 
 function clearSessionCookies(req: express.Request, res: express.Response) {
@@ -1026,15 +1352,17 @@ async function findProfileByIdentifier(identifier: string): Promise<any | null> 
   // Targeted parameterized query against Supabase (no full table scan!)
   if (supabaseServer) {
     await ensureServiceAuth();
-    const safeLike = identifier.trim().replace(/[,%()]/g, '');
-    const { data } = await supabaseServer
-      .from('profiles')
-      .select('*')
-      .or(`username.ilike.${safeLike},company_name.ilike.${safeLike},email.ilike.${safeLike},phone.eq.${safeLike}`)
-      .limit(5);
-    const matched = (data || []).find(matchesProfile);
-    if (matched) {
-      return findMergedProfileById(matched.id);
+    const safeLike = identifier.trim().replace(/[^a-zA-Z0-9@._+\-\s]/g, '').slice(0, 128);
+    if (safeLike) {
+      const { data } = await supabaseServer
+        .from('profiles')
+        .select('*')
+        .or(`username.ilike.${safeLike},company_name.ilike.${safeLike},email.ilike.${safeLike},phone.eq.${safeLike}`)
+        .limit(5);
+      const matched = (data || []).find(matchesProfile);
+      if (matched) {
+        return findMergedProfileById(matched.id);
+      }
     }
   }
 
@@ -1078,9 +1406,67 @@ function getAllProfilesMap(): Map<string, any> {
 }
 
 // ==========================================
-// 11. SERVER INITIALIZATION & ROUTING
+// 11. STARTUP ENVIRONMENT VALIDATION & ROUTING
 // ==========================================
+function validateEnvironmentOnStartup() {
+  const isProd = process.env.NODE_ENV === 'production';
+
+  // Detect any private keys accidentally placed under public VITE_ client env names
+  const forbiddenPublicVars = [
+    'VITE_GEMINI_API_KEY',
+    'VITE_RESEND_API_KEY',
+    'VITE_SUPABASE_SERVICE_ROLE_KEY',
+    'VITE_ADMIN_PASSCODE',
+    'VITE_ADMIN_PASSWORD',
+    'VITE_WEBHOOK_SECRET',
+    'VITE_JWT_SECRET',
+    'VITE_SESSION_SECRET',
+    'VITE_REPARA_SERVICE_PASSWORD',
+  ].filter((name) => Boolean(process.env[name] && String(process.env[name]).trim()));
+
+  if (forbiddenPublicVars.length > 0) {
+    console.error(
+      `[ENV SECURITY ERROR] Private server variables must NEVER use a VITE_ prefix: ${forbiddenPublicVars.join(', ')}. Rename them to server-only variables.`
+    );
+  }
+
+  // Validate configured URL formats without printing values
+  const urlChecks: Array<[string, string | undefined]> = [
+    ['SUPABASE_URL', process.env.SUPABASE_URL],
+    ['VITE_SUPABASE_URL', process.env.VITE_SUPABASE_URL],
+    ['APP_URL', process.env.APP_URL],
+  ];
+  for (const [envName, rawVal] of urlChecks) {
+    if (rawVal && rawVal.trim()) {
+      const normalized = normalizeSupabaseUrl(rawVal);
+      try {
+        const parsed = new URL(normalized);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          console.error(`[ENV CONFIG ERROR] ${envName} must use http:// or https:// protocol.`);
+        }
+      } catch {
+        console.error(`[ENV CONFIG ERROR] ${envName} is not a valid URL format.`);
+      }
+    }
+  }
+
+  const missingServerVars: string[] = [];
+  if (!process.env.GEMINI_API_KEY?.trim()) missingServerVars.push('GEMINI_API_KEY');
+  if (!SUPABASE_URL) missingServerVars.push('SUPABASE_URL');
+  if (!SUPABASE_KEY) missingServerVars.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!getAdminEnvPasscode()) missingServerVars.push('ADMIN_PASSCODE');
+  if (!process.env.WEBHOOK_SECRET?.trim()) missingServerVars.push('WEBHOOK_SECRET');
+
+  if (missingServerVars.length > 0) {
+    const logger = isProd ? console.error : console.warn;
+    logger(
+      `[ENV VALIDATION] Missing environment variable(s): ${missingServerVars.join(', ')}. Set them in your local .env or deployment secrets (see .env.example).`
+    );
+  }
+}
+
 async function startServer() {
+  validateEnvironmentOnStartup();
   const app = express();
   const PORT = 3000;
 
@@ -1108,12 +1494,63 @@ async function startServer() {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: https: blob:; font-src 'self' https: data:; connect-src 'self' https: wss:; media-src 'self' https: data: blob:; frame-ancestors 'self' https://*.google.com https://*.google.corp https://localhost.corp.google.com:* https://*.run.app https://*.aistudio.google.com;"
+      "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: https: blob:; font-src 'self' https: data:; connect-src 'self' https: wss:; media-src 'self' https: data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://*.google.com https://*.google.corp https://localhost.corp.google.com:* https://*.run.app https://*.aistudio.google.com;"
     );
     next();
   });
 
-  // Block sensitive dotfiles & internal server data files
+  // Fail-closed Webhook Receiver with Raw Body HMAC-SHA256 Signature & Replay Check
+  app.post(
+    '/api/webhooks/events',
+    express.raw({ type: 'application/json', limit: '256kb' }),
+    (req, res) => {
+      const webhookSecret = (process.env.WEBHOOK_SECRET || '').trim();
+      if (!webhookSecret) {
+        logSecurityEvent('WEBHOOK_SECRET_NOT_CONFIGURED', { path: req.path }, req);
+        return res.status(503).json({ error: 'Webhook verification secret not configured.' });
+      }
+
+      const rawSignature = String(req.headers['x-webhook-signature'] || '').trim();
+      const rawTimestamp = String(req.headers['x-webhook-timestamp'] || '').trim();
+      const tsNum = Number(rawTimestamp);
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      if (!rawSignature || !rawTimestamp || Number.isNaN(tsNum) || Math.abs(nowSec - tsNum) > 300) {
+        logSecurityEvent('WEBHOOK_SIGNATURE_OR_TIMESTAMP_INVALID', { path: req.path }, req);
+        return res.status(401).json({ error: 'Invalid or expired webhook timestamp/signature.' });
+      }
+
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+      const signedPayload = `${rawTimestamp}.${rawBody.toString('utf8')}`;
+      const expectedHex = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(signedPayload)
+        .digest('hex');
+
+      const providedHex = rawSignature.replace(/^sha256=/i, '').toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(providedHex)) {
+        logSecurityEvent('WEBHOOK_SIGNATURE_FORMAT_INVALID', { path: req.path }, req);
+        return res.status(401).json({ error: 'Invalid webhook signature.' });
+      }
+
+      const a = Buffer.from(providedHex, 'hex');
+      const b = Buffer.from(expectedHex, 'hex');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        logSecurityEvent('WEBHOOK_SIGNATURE_MISMATCH', { path: req.path }, req);
+        return res.status(401).json({ error: 'Webhook signature verification failed.' });
+      }
+
+      try {
+        const event = rawBody.length > 0 ? JSON.parse(rawBody.toString('utf8')) : {};
+        logSecurityEvent('WEBHOOK_EVENT_VERIFIED', { eventType: sanitizeString(event?.type || 'unknown', 60) }, req);
+        return res.json({ received: true });
+      } catch {
+        return res.status(400).json({ error: 'Malformed webhook JSON payload.' });
+      }
+    }
+  );
+
+  // Block sensitive dotfiles, keys, configs, build bundles, & internal server files
   app.use((req, res, next) => {
     const p = req.path.toLowerCase();
     const isSensitive =
@@ -1123,10 +1560,27 @@ async function startServer() {
       p.endsWith('.sql') ||
       p.endsWith('.pem') ||
       p.endsWith('.key') ||
+      p.endsWith('.p12') ||
+      p.endsWith('.pfx') ||
+      p.endsWith('.jks') ||
+      p.endsWith('.keystore') ||
+      p.endsWith('.crt') ||
+      p.endsWith('.cer') ||
+      p.endsWith('.secret') ||
+      p.endsWith('.db') ||
+      p.endsWith('.sqlite') ||
+      p.endsWith('.sqlite3') ||
       p.endsWith('.log') ||
       p === '/server.ts' ||
       p === '/server.cjs' ||
-      p === '/firebase-applet-config.json';
+      p === '/server.cjs.map' ||
+      p === '/firebase-applet-config.json' ||
+      p === '/package.json' ||
+      p === '/package-lock.json' ||
+      p === '/walkthrough.md' ||
+      p.includes('service-account') ||
+      p.includes('serviceaccount') ||
+      p.includes('credentials');
 
     if (isSensitive) {
       logSecurityEvent('BLOCKED_SENSITIVE_FILE_REQUEST', { path: req.path }, req);
@@ -1135,23 +1589,29 @@ async function startServer() {
     next();
   });
 
-  // Restrict CORS & Defend Against Cross-Origin CSRF
+  // Restrict CORS & Double-Submit / Origin CSRF Protection
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    const host = req.headers.host;
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '');
 
     const isAllowedOrigin = (rawOrigin: string) => {
-      const originHost = rawOrigin.replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
-      const serverHost = host ? host.split(':')[0] : '';
-      return (
-        originHost === 'localhost' ||
-        originHost === '127.0.0.1' ||
-        originHost === serverHost ||
-        originHost.endsWith('.run.app') ||
-        originHost.endsWith('.google.com') ||
-        originHost.endsWith('.google.corp') ||
-        originHost.endsWith('.aistudio.google.com')
-      );
+      try {
+        const parsed = new URL(rawOrigin);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+        const originHost = parsed.hostname.toLowerCase();
+        const serverHost = hostHeader.split(',')[0].trim().split(':')[0].toLowerCase();
+        return (
+          originHost === 'localhost' ||
+          originHost === '127.0.0.1' ||
+          (Boolean(serverHost) && originHost === serverHost) ||
+          originHost.endsWith('.run.app') ||
+          originHost.endsWith('.google.com') ||
+          originHost.endsWith('.google.corp') ||
+          originHost.endsWith('.aistudio.google.com')
+        );
+      } catch {
+        return false;
+      }
     };
 
     if (origin) {
@@ -1159,22 +1619,61 @@ async function startServer() {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, X-Requested-With, X-CSRF-Token'
+        );
         res.setHeader('Access-Control-Allow-Credentials', 'true');
       } else if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
-        logSecurityEvent('CSRF_CROSS_ORIGIN_MUTATION_REJECTED', { origin, host, path: req.path }, req);
+        logSecurityEvent('CSRF_CROSS_ORIGIN_MUTATION_REJECTED', { origin, path: req.path }, req);
         return res.status(403).json({ error: 'Cross-origin request rejected.' });
       }
-    } else if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) && req.headers.cookie && req.headers.referer) {
-      if (!isAllowedOrigin(req.headers.referer)) {
-        logSecurityEvent('CSRF_REFERER_REJECTED', { referer: req.headers.referer, path: req.path }, req);
-        return res.status(403).json({ error: 'Cross-origin referer rejected.' });
-      }
+    } else if (
+      ['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method) &&
+      req.headers.cookie &&
+      req.headers.referer &&
+      !isAllowedOrigin(req.headers.referer)
+    ) {
+      logSecurityEvent('CSRF_REFERER_REJECTED', { path: req.path }, req);
+      return res.status(403).json({ error: 'Cross-origin referer rejected.' });
     }
 
     if (req.method === 'OPTIONS') {
       return res.sendStatus(204);
     }
+
+    // Enforce Double-Submit CSRF Token for cookie-authenticated API mutations
+    if (
+      req.path.startsWith('/api/') &&
+      req.path !== '/api/auth/logout' &&
+      !req.path.startsWith('/api/webhooks/') &&
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
+    ) {
+      const cookies = parseCookies(req);
+      const hasSessionCookie = Boolean(cookies.repara_session || cookies.repara_admin_session);
+      if (hasSessionCookie) {
+        const csrfCookie = cookies.repara_csrf;
+        const csrfHeader = String(req.headers['x-csrf-token'] || '').trim();
+        const headerMatchesCookie =
+          isValidSignedCsrfToken(csrfCookie) &&
+          csrfHeader.length === csrfCookie.length &&
+          crypto.timingSafeEqual(Buffer.from(csrfHeader, 'utf8'), Buffer.from(csrfCookie, 'utf8'));
+
+        if (!headerMatchesCookie) {
+          logSecurityEvent('CSRF_DOUBLE_SUBMIT_MISSING_OR_MISMATCH', { path: req.path }, req);
+          return res.status(403).json({ error: 'CSRF validation failed. Please refresh and try again.' });
+        }
+      } else {
+        // For unauthenticated form submissions, require JSON content-type or X-Requested-With to block cross-site HTML form POSTs
+        const contentType = String(req.headers['content-type'] || '').toLowerCase();
+        const xrw = String(req.headers['x-requested-with'] || '');
+        if (!contentType.includes('application/json') && xrw !== 'XMLHttpRequest') {
+          logSecurityEvent('CSRF_UNSAFE_CONTENT_TYPE_REJECTED', { path: req.path }, req);
+          return res.status(403).json({ error: 'Unsupported request content type.' });
+        }
+      }
+    }
+
     next();
   });
 
@@ -1221,38 +1720,76 @@ async function startServer() {
     },
   });
 
+  // Per-account + IP failed login throttle
+  const loginFailureTracker = new Map<string, { count: number; resetAt: number }>();
+  const getLoginAttemptKey = (req: express.Request, identifier: string) =>
+    `${req.ip || 'unknown'}:${identifier.trim().toLowerCase()}`;
+
+  function isAccountLoginThrottled(req: express.Request, identifier: string): boolean {
+    const key = getLoginAttemptKey(req, identifier);
+    const entry = loginFailureTracker.get(key);
+    if (!entry) return false;
+    if (Date.now() > entry.resetAt) {
+      loginFailureTracker.delete(key);
+      return false;
+    }
+    return entry.count >= 5;
+  }
+
+  function recordFailedLoginAttempt(req: express.Request, identifier: string) {
+    const key = getLoginAttemptKey(req, identifier);
+    const now = Date.now();
+    const entry = loginFailureTracker.get(key);
+    if (!entry || now > entry.resetAt) {
+      loginFailureTracker.set(key, { count: 1, resetAt: now + 15 * 60_000 });
+    } else {
+      entry.count += 1;
+    }
+    if (loginFailureTracker.size > 2000) {
+      for (const [k, v] of loginFailureTracker.entries()) {
+        if (now > v.resetAt) loginFailureTracker.delete(k);
+      }
+    }
+  }
+
+  function clearFailedLoginAttempts(req: express.Request, identifier: string) {
+    loginFailureTracker.delete(getLoginAttemptKey(req, identifier));
+  }
+
   // ==========================================
   // 13. SESSION & AUTH ROUTES
   // ==========================================
 
-  // Current authenticated session lookup (uses HttpOnly cookies or Bearer header)
+  // Current authenticated session lookup (uses HttpOnly cookies or Bearer header + CSRF token)
   app.get('/api/auth/session', async (req, res) => {
+    const csrfToken = ensureCsrfCookie(req, res);
     try {
       const viewer = await resolveViewerFromRequest(req);
       if (!viewer.uid) {
-        return res.json({ authenticated: false, user: null, isAdmin: false });
+        return res.json({ authenticated: false, user: null, isAdmin: false, csrfToken });
       }
       const profile = await findMergedProfileById(viewer.uid);
       if (!profile) {
-        return res.json({ authenticated: false, user: null, isAdmin: false });
+        return res.json({ authenticated: false, user: null, isAdmin: false, csrfToken });
       }
       const safeUser = projectProfile(profile, { uid: viewer.uid, isAdmin: viewer.isAdmin });
       res.json({
         authenticated: true,
         user: safeUser,
         isAdmin: viewer.isAdmin,
+        csrfToken,
       });
     } catch {
-      res.json({ authenticated: false, user: null, isAdmin: false });
+      res.json({ authenticated: false, user: null, isAdmin: false, csrfToken });
     }
   });
 
   app.post('/api/auth/logout', (req, res) => {
     const token = getAuthTokenFromRequest(req);
-    if (token) activeSessions.delete(token);
+    if (token) revokeSessionToken(token);
     const cookies = parseCookies(req);
-    if (cookies.repara_session) activeSessions.delete(cookies.repara_session);
-    if (cookies.repara_admin_session) activeSessions.delete(cookies.repara_admin_session);
+    if (cookies.repara_session) revokeSessionToken(cookies.repara_session);
+    if (cookies.repara_admin_session) revokeSessionToken(cookies.repara_admin_session);
     clearSessionCookies(req, res);
     res.json({ success: true });
   });
@@ -1306,6 +1843,7 @@ async function startServer() {
       const adminToken = issueSessionToken(ADMIN_USER_ID, 'admin', desiredUsername);
       setSessionCookie(req, res, 'repara_admin_session', adminToken);
       setSessionCookie(req, res, 'repara_session', adminToken);
+      const csrfToken = ensureCsrfCookie(req, res);
       logSecurityEvent('ADMIN_PASSWORD_CLAIMED', { userId: ADMIN_USER_ID }, req);
 
       res.json({
@@ -1313,9 +1851,10 @@ async function startServer() {
         user: projectProfile(adminProfile, { uid: ADMIN_USER_ID, isAdmin: true }),
         token: adminToken,
         adminToken,
+        csrfToken,
       });
     } catch (e) {
-      console.error('Admin setup error:', e);
+      console.error('Admin setup error:', e instanceof Error ? e.message : 'Error');
       res.status(500).json({ error: 'Failed to configure admin password.' });
     }
   });
@@ -1353,8 +1892,8 @@ async function startServer() {
         res.status(400).json({ error: 'Website URL must use https:// or http://.' });
         return;
       }
-      if (documentUrl && !isSafeMediaUrl(documentUrl)) {
-        res.status(400).json({ error: 'Invalid document attachment format.' });
+      if (documentUrl && !isSafeMediaUrl(documentUrl, { allowPdf: true, allowVideo: false })) {
+        res.status(400).json({ error: 'Invalid document attachment format or disallowed file signature.' });
         return;
       }
 
@@ -1416,7 +1955,10 @@ async function startServer() {
         company_phone: safeRole === 'business' ? sanitizeString(companyPhone || '', 50) : '',
         hq_location: sanitizeString(hqLocation || '', 120),
         registration_number: sanitizeString(registrationNumber || '', 80),
-        document_url: sanitizeString(documentUrl || '', 250000),
+        document_url:
+          typeof documentUrl === 'string' && documentUrl.trim()
+            ? documentUrl.trim().slice(0, 5_000_000)
+            : '',
         website_url: sanitizeString(websiteUrl || '', 250),
         team_members: [],
         buyer_data: { orders: [] },
@@ -1446,15 +1988,17 @@ async function startServer() {
 
       const token = issueSessionToken(userId, safeRole, displayName, true);
       setSessionCookie(req, res, 'repara_session', token);
+      const csrfToken = ensureCsrfCookie(req, res);
       logSecurityEvent('USER_REGISTERED', { userId, role: safeRole }, req);
 
       res.json({
         success: true,
         user: projectProfile(profileRecord, { uid: userId, isAdmin: false }),
         token,
+        csrfToken,
       });
     } catch (e) {
-      console.error('Register error:', e);
+      console.error('Register error:', e instanceof Error ? e.message : 'Registration error');
       res.status(500).json({ error: 'Registration failed. Please try again.' });
     }
   });
@@ -1472,6 +2016,12 @@ async function startServer() {
       }
 
       const cleanId = identifier.trim();
+      if (isAccountLoginThrottled(req, cleanId)) {
+        logSecurityEvent('ACCOUNT_LOGIN_THROTTLED', { identifier: sanitizeString(cleanId, 60) }, req);
+        res.status(429).json({ error: 'Too many failed login attempts for this account. Please wait 15 minutes.' });
+        return;
+      }
+
       const adminIdMatched = isAdminLoginIdentifier(cleanId);
       const profile = adminIdMatched
         ? (await findMergedProfileById(ADMIN_USER_ID)) || DEFAULT_SEED_PROFILES[0]
@@ -1486,10 +2036,12 @@ async function startServer() {
           return;
         }
         if (!verifyAdminCredentials(cleanId, secret.trim())) {
+          recordFailedLoginAttempt(req, cleanId);
           logSecurityEvent('FAILED_ADMIN_LOGIN_ATTEMPT', { identifier: sanitizeString(cleanId, 60) }, req);
           res.status(401).json({ error: 'Invalid admin username or password.' });
           return;
         }
+        clearFailedLoginAttempts(req, cleanId);
         const adminProfile = profile || DEFAULT_SEED_PROFILES[0];
         const adminToken = issueSessionToken(
           adminProfile.id,
@@ -1498,6 +2050,7 @@ async function startServer() {
         );
         setSessionCookie(req, res, 'repara_admin_session', adminToken);
         setSessionCookie(req, res, 'repara_session', adminToken);
+        const csrfToken = ensureCsrfCookie(req, res);
         logSecurityEvent('ADMIN_LOGIN_SUCCESS', { userId: adminProfile.id }, req);
 
         res.json({
@@ -1505,6 +2058,7 @@ async function startServer() {
           user: projectProfile(adminProfile, { uid: adminProfile.id, isAdmin: true }),
           token: adminToken,
           adminToken,
+          csrfToken,
         });
         return;
       }
@@ -1545,13 +2099,16 @@ async function startServer() {
       }
 
       if (!verified || !profile) {
+        recordFailedLoginAttempt(req, cleanId);
         logSecurityEvent('FAILED_LOGIN_ATTEMPT', { identifier: sanitizeString(cleanId, 60) }, req);
         res.status(401).json({ error: 'Invalid credentials or passcode.' });
         return;
       }
 
+      clearFailedLoginAttempts(req, cleanId);
       const token = issueSessionToken(profile.id, profile.role || 'individual', profile.username, true);
       setSessionCookie(req, res, 'repara_session', token);
+      const csrfToken = ensureCsrfCookie(req, res);
       logSecurityEvent('SUCCESSFUL_USER_LOGIN', { userId: profile.id, role: profile.role }, req);
 
       res.json({
@@ -1559,9 +2116,10 @@ async function startServer() {
         requiresTwoFactor: false,
         user: projectProfile(profile, { uid: profile.id, isAdmin: false }),
         token,
+        csrfToken,
       });
     } catch (e) {
-      console.error('Login error:', e);
+      console.error('Login error:', e instanceof Error ? e.message : 'Login error');
       res.status(500).json({ error: 'Authentication failed.' });
     }
   }
@@ -1636,7 +2194,7 @@ async function startServer() {
         message: 'A 6-digit verification code has been dispatched and expires in 15 minutes.',
       });
     } catch (e) {
-      console.error('Request PIN reset error:', e);
+      console.error('Request PIN reset error:', e instanceof Error ? e.message : 'Reset error');
       res.status(500).json({ error: 'Failed to process PIN reset request.' });
     }
   });
@@ -1698,10 +2256,10 @@ async function startServer() {
       delete resets[userId];
       writeJsonFile(PENDING_RESETS_FILE, resets);
 
-      logSecurityEvent('PIN_RESET_COMPLETED', { userId, username: pending.username }, req);
+      logSecurityEvent('PIN_RESET_COMPLETED', { userId }, req);
       res.json({ success: true, message: 'Your PIN has been updated successfully!' });
     } catch (e) {
-      console.error('Verify and reset PIN error:', e);
+      console.error('Verify and reset PIN error:', e instanceof Error ? e.message : 'Reset error');
       res.status(500).json({ error: 'Failed to reset PIN.' });
     }
   });
@@ -1716,6 +2274,15 @@ async function startServer() {
       if (!isValidEmail(to) || !isNonEmptyString(subject, 200)) {
         res.status(400).json({ error: 'Invalid email payload.' });
         return;
+      }
+      if (!req.isAdmin) {
+        const callerProfile = await findMergedProfileById(req.uid!);
+        const callerEmail = (callerProfile?.email || '').trim().toLowerCase();
+        if (!callerEmail || callerEmail !== to.trim().toLowerCase()) {
+          logSecurityEvent('BOLA_EMAIL_RELAY_BLOCKED', { uid: req.uid, path: req.path }, req);
+          res.status(403).json({ error: 'Forbidden: You may only send verification emails to your own address.' });
+          return;
+        }
       }
       // Escape plain body to prevent raw HTML relay abuse
       const safeBody = isNonEmptyString(text, 5000)
@@ -1735,6 +2302,16 @@ async function startServer() {
       if (!isNonEmptyString(to, 32) || !isNonEmptyString(message, 500)) {
         res.status(400).json({ error: 'Invalid SMS payload.' });
         return;
+      }
+      if (!req.isAdmin) {
+        const callerProfile = await findMergedProfileById(req.uid!);
+        const callerDigits = String(callerProfile?.phone || callerProfile?.company_phone || '').replace(/\D/g, '');
+        const targetDigits = String(to).replace(/\D/g, '');
+        if (!callerDigits || callerDigits !== targetDigits) {
+          logSecurityEvent('BOLA_SMS_RELAY_BLOCKED', { uid: req.uid, path: req.path }, req);
+          res.status(403).json({ error: 'Forbidden: You may only dispatch SMS notices to your own verified phone.' });
+          return;
+        }
       }
       const safeMessage = sanitizeString(message, 500);
       res.json({ success: true, message: `Verification notice queued for ${maskPhone(to)}`, previewLength: safeMessage.length });
@@ -1848,7 +2425,7 @@ async function startServer() {
           : 'id, username, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
 
         const { data, error } = await (supabaseServer.from('profiles') as any).select(columns);
-        if (error) console.warn('Supabase /api/users query warning:', error);
+        if (error) console.warn('Supabase /api/users query warning:', error.message);
 
         for (const u of data || []) {
           if (!u || !u.id || deletedSet.has(u.id)) continue;
@@ -1879,14 +2456,18 @@ async function startServer() {
 
       res.json({ users });
     } catch (err) {
-      console.error('Failed to get users:', err);
+      console.error('Failed to get users:', err instanceof Error ? err.message : 'Query error');
       res.json({ users: [] });
     }
   });
 
   app.get('/api/profile/:userId', async (req, res) => {
     try {
-      const { userId } = req.params;
+      const userId = getRouteParam(req.params.userId);
+      if (!isValidSafeId(userId)) {
+        res.status(400).json({ error: 'Invalid user identifier.' });
+        return;
+      }
       const viewer = await resolveViewerFromRequest(req);
       const merged = await findMergedProfileById(userId);
       if (!merged) {
@@ -1929,8 +2510,12 @@ async function startServer() {
       if (data.email !== undefined && isValidEmail(data.email)) supabaseUpdates.email = data.email.trim().toLowerCase();
 
       const nextPic = data.profilePic !== undefined ? data.profilePic : data.profile_pic;
-      if (nextPic !== undefined && isSafeMediaUrl(nextPic)) {
-        supabaseUpdates.profile_pic = String(nextPic).trim();
+      if (nextPic !== undefined) {
+        if (nextPic && !isSafeMediaUrl(nextPic, { allowPdf: false, allowVideo: false })) {
+          res.status(400).json({ error: 'Invalid profile picture format or file signature.' });
+          return;
+        }
+        supabaseUpdates.profile_pic = String(nextPic || '').trim();
       }
       if (data.bio !== undefined) supabaseUpdates.bio = sanitizeString(data.bio, 1000);
       if (data.skills !== undefined) {
@@ -1967,27 +2552,35 @@ async function startServer() {
       }
       if (data.documentUrl !== undefined || data.document_url !== undefined) {
         const docUrl = data.documentUrl ?? data.document_url;
-        if (docUrl && !isSafeMediaUrl(docUrl)) {
-          res.status(400).json({ error: 'Invalid verification document format.' });
+        if (docUrl && !isSafeMediaUrl(docUrl, { allowPdf: true, allowVideo: false })) {
+          res.status(400).json({ error: 'Invalid verification document format or signature.' });
           return;
         }
-        supabaseUpdates.document_url = String(docUrl || '');
+        supabaseUpdates.document_url = typeof docUrl === 'string' ? docUrl.trim().slice(0, 5_000_000) : '';
       }
       if (data.idImages !== undefined || data.id_images !== undefined) {
         const imgs = data.idImages ?? data.id_images;
         if (imgs && typeof imgs === 'object') {
-          const front = imgs.front && isSafeMediaUrl(imgs.front) ? String(imgs.front) : '';
-          const back = imgs.back && isSafeMediaUrl(imgs.back) ? String(imgs.back) : '';
+          if (imgs.front && !isSafeMediaUrl(imgs.front, { allowPdf: false, allowVideo: false })) {
+            res.status(400).json({ error: 'Invalid front ID image format or signature.' });
+            return;
+          }
+          if (imgs.back && !isSafeMediaUrl(imgs.back, { allowPdf: false, allowVideo: false })) {
+            res.status(400).json({ error: 'Invalid back ID image format or signature.' });
+            return;
+          }
+          const front = imgs.front ? String(imgs.front).trim() : '';
+          const back = imgs.back ? String(imgs.back).trim() : '';
           supabaseUpdates.id_images = { front, back };
         }
       }
       if (data.selfieVideo !== undefined || data.selfie_video !== undefined) {
         const vid = data.selfieVideo ?? data.selfie_video;
-        if (vid && !isSafeMediaUrl(vid)) {
-          res.status(400).json({ error: 'Invalid biometric video format.' });
+        if (vid && !isSafeMediaUrl(vid, { allowPdf: false, allowVideo: true })) {
+          res.status(400).json({ error: 'Invalid biometric video format or signature.' });
           return;
         }
-        supabaseUpdates.selfie_video = String(vid || '');
+        supabaseUpdates.selfie_video = vid ? String(vid).trim() : '';
       }
       if (data.teamMembers !== undefined || data.team_members !== undefined) {
         const rawMembers = data.teamMembers ?? data.team_members;
@@ -2052,14 +2645,14 @@ async function startServer() {
             });
           }
         } catch (sbErr) {
-          console.warn('Profile Supabase sync notice:', sbErr);
+          console.warn('Profile Supabase sync notice:', sbErr instanceof Error ? sbErr.message : 'Sync note');
         }
       }
 
       const finalUser = projectProfile(savedStored, { uid: req.uid, isAdmin: req.isAdmin });
       res.json({ success: true, user: finalUser });
     } catch (err) {
-      console.error('Failed to update profile:', err);
+      console.error('Failed to update profile:', err instanceof Error ? err.message : 'Profile update error');
       res.status(500).json({ error: 'Failed to update profile.' });
     }
   });
@@ -2381,7 +2974,7 @@ async function startServer() {
         .select(
           '*, seller:profiles!gigs_seller_id_fkey(id, username, company_name, profile_pic, hq_location, bio, skills, website_url, role, is_verified, verification_label, is_suspended, created_at)'
         );
-      if (error) console.warn('Supabase joined gigs warning:', error);
+      if (error) console.warn('Supabase joined gigs warning:', error.message);
 
       for (const g of data || []) {
         if (!g || !g.id || deletedGigs.has(String(g.id))) continue;
@@ -2426,7 +3019,13 @@ async function startServer() {
       const gigs = await fetchJoinedGigs();
       res.json({ gigs });
     } catch {
-      res.json({ gigs: DEFAULT_SEED_GIGS });
+      const profilesMap = getAllProfilesMap();
+      const deletedGigs = getDeletedGigs();
+      const safeFallback = DEFAULT_SEED_GIGS.filter((g) => !deletedGigs.has(g.id)).map((g) => ({
+        ...g,
+        seller: projectSellerSummary(profilesMap.get(g.seller_id)),
+      }));
+      res.json({ gigs: safeFallback });
     }
   });
 
@@ -2469,8 +3068,8 @@ async function startServer() {
       }
 
       const mediaUrl = (gig && gig.mediaUrl) || (updates && updates.mediaUrl);
-      if (mediaUrl && !isSafeMediaUrl(mediaUrl)) {
-        res.status(400).json({ error: 'Invalid gig media URL.' });
+      if (mediaUrl && !isSafeMediaUrl(mediaUrl, { allowPdf: false, allowVideo: true })) {
+        res.status(400).json({ error: 'Invalid gig media format or file signature.' });
         return;
       }
 
@@ -2547,7 +3146,7 @@ async function startServer() {
 
       res.json({ success: true, gig: saved || payload });
     } catch (err) {
-      console.error('Failed to save gig:', err);
+      console.error('Failed to save gig:', err instanceof Error ? err.message : 'Save gig error');
       res.status(500).json({ error: 'Failed to save gig.' });
     }
   });
@@ -2593,7 +3192,11 @@ async function startServer() {
   // ==========================================
   app.get('/api/orders/user/:userId', requireAuth, async (req, res) => {
     try {
-      const { userId } = req.params;
+      const userId = getRouteParam(req.params.userId);
+      if (!isValidSafeId(userId)) {
+        res.status(400).json({ error: 'Invalid user identifier.' });
+        return;
+      }
       if (req.uid !== userId && !req.isAdmin) {
         res.status(403).json({ error: 'Forbidden' });
         return;
@@ -2687,6 +3290,21 @@ async function startServer() {
         return;
       }
 
+      const authoritativeSellerId = String(gig.seller_id || '').trim();
+      if (!authoritativeSellerId || sellerId !== authoritativeSellerId) {
+        logSecurityEvent(
+          'BOLA_ORDER_SELLER_MISMATCH',
+          { buyerId, gigId, suppliedSellerId: sellerId, authoritativeSellerId },
+          req
+        );
+        res.status(403).json({ error: 'Order seller does not match the owner of the selected service.' });
+        return;
+      }
+      if (buyerId === authoritativeSellerId && !req.isAdmin) {
+        res.status(400).json({ error: 'You cannot place an order on your own service listing.' });
+        return;
+      }
+
       let authoritativePrice = 5000;
       let matchedPackageNameEn = 'Standard Service';
       let matchedPackageNameFr = 'Service Standard';
@@ -2715,7 +3333,7 @@ async function startServer() {
       const newOrder = {
         id: orderId,
         buyer_id: buyerId,
-        seller_id: sellerId,
+        seller_id: authoritativeSellerId,
         gig_id: gigId,
         status: 'pending',
         is_buyer_confirmed: false,
@@ -2737,14 +3355,18 @@ async function startServer() {
         await supabaseServer.from('orders').insert(newOrder);
       }
 
-      logSecurityEvent('ORDER_CREATED_WITH_VERIFIED_PRICE', { orderId, buyerId, sellerId, price: authoritativePrice }, req);
+      logSecurityEvent(
+        'ORDER_CREATED_WITH_VERIFIED_PRICE',
+        { orderId, buyerId, sellerId: authoritativeSellerId, price: authoritativePrice },
+        req
+      );
 
       res.json({
         success: true,
         order: {
           id: orderId,
           buyerId,
-          sellerId,
+          sellerId: authoritativeSellerId,
           gigId,
           status: 'pending',
           isBuyerConfirmed: false,
@@ -2790,6 +3412,20 @@ async function startServer() {
         return;
       }
 
+      // Role-specific order state transition guards
+      if (!req.isAdmin) {
+        if ((status === 'ongoing' || status === 'delivered') && req.uid !== order.seller_id) {
+          logSecurityEvent('BOLA_ORDER_SELLER_STATUS_ATTEMPT', { orderId, uid: req.uid, status }, req);
+          res.status(403).json({ error: 'Only the assigned specialist may mark this order ongoing or delivered.' });
+          return;
+        }
+        if (status === 'completed' && req.uid !== order.buyer_id) {
+          logSecurityEvent('BOLA_ORDER_BUYER_COMPLETE_ATTEMPT', { orderId, uid: req.uid, status }, req);
+          res.status(403).json({ error: 'Only the buyer may confirm completion of an order.' });
+          return;
+        }
+      }
+
       const updates: Record<string, any> = { status };
       if (status === 'completed') {
         updates.is_buyer_confirmed = true;
@@ -2830,7 +3466,11 @@ async function startServer() {
   // Reviews with relational join (replaces getUsers() full table scan!)
   app.get('/api/reviews/:providerId', async (req, res) => {
     try {
-      const { providerId } = req.params;
+      const providerId = getRouteParam(req.params.providerId);
+      if (!isValidSafeId(providerId)) {
+        res.status(400).json({ error: 'Invalid provider identifier.' });
+        return;
+      }
       const profilesMap = getAllProfilesMap();
       const reviewMap = new Map<string, any>();
 
@@ -2915,6 +3555,26 @@ async function startServer() {
         return;
       }
 
+      if (orderId) {
+        const cleanOrderId = sanitizeString(orderId, 128);
+        const ordersStore = readJsonFile<Record<string, any>>(ORDERS_FILE, {});
+        let matchedOrder = ordersStore[cleanOrderId];
+        if (!matchedOrder && supabaseServer) {
+          await ensureServiceAuth();
+          const { data } = await supabaseServer.from('orders').select('*').eq('id', cleanOrderId).maybeSingle();
+          matchedOrder = data;
+        }
+        if (
+          !matchedOrder ||
+          ((matchedOrder.buyer_id !== reviewerId || matchedOrder.seller_id !== revieweeId) &&
+            (matchedOrder.seller_id !== reviewerId || matchedOrder.buyer_id !== revieweeId) &&
+            !req.isAdmin)
+        ) {
+          res.status(403).json({ error: 'Order reference does not match review participants.' });
+          return;
+        }
+      }
+
       const reviewRecord = {
         id: 'rev_' + Date.now() + '_' + crypto.randomInt(100, 999),
         order_id: sanitizeString(orderId || '', 128) || null,
@@ -2944,7 +3604,11 @@ async function startServer() {
   // Messages with relational join (eliminates N+1 getUsers() scan!)
   app.get('/api/messages/:userId', requireAuth, async (req, res) => {
     try {
-      const { userId } = req.params;
+      const userId = getRouteParam(req.params.userId);
+      if (!isValidSafeId(userId)) {
+        res.status(400).json({ error: 'Invalid user identifier.' });
+        return;
+      }
       if (req.uid !== userId && !req.isAdmin) {
         res.status(403).json({ error: 'Forbidden' });
         return;
@@ -3045,7 +3709,11 @@ async function startServer() {
   // Notifications & Shared Folders routes (Auth + Ownership + Spam Guard)
   app.get('/api/notifications/:userId', requireAuth, async (req, res) => {
     try {
-      const { userId } = req.params;
+      const userId = getRouteParam(req.params.userId);
+      if (!isValidSafeId(userId)) {
+        res.status(400).json({ error: 'Invalid user identifier.' });
+        return;
+      }
       if (req.uid !== userId && !req.isAdmin) {
         res.status(403).json({ error: 'Forbidden' });
         return;
@@ -3080,6 +3748,49 @@ async function startServer() {
         return;
       }
 
+      const isSelfOrAdminTarget =
+        userId === req.uid ||
+        Boolean(req.isAdmin) ||
+        userId === 'octopus_admin' ||
+        userId === ADMIN_USER_ID;
+
+      let hasRelationship = isSelfOrAdminTarget;
+      if (!hasRelationship) {
+        const localOrders = Object.values(readJsonFile<Record<string, any>>(ORDERS_FILE, {}));
+        hasRelationship = localOrders.some(
+          (o: any) =>
+            (o.buyer_id === req.uid && o.seller_id === userId) ||
+            (o.seller_id === req.uid && o.buyer_id === userId)
+        );
+      }
+      if (!hasRelationship) {
+        const localNotifs = readJsonFile<any[]>(NOTIFICATIONS_FILE, []);
+        hasRelationship = localNotifs.some(
+          (n) =>
+            n.user_id === req.uid &&
+            (n.metadata?.senderId === userId || n.metadata?.buyerId === userId)
+        );
+      }
+      if (!hasRelationship && supabaseServer) {
+        await ensureServiceAuth();
+        const { data: relOrders } = await supabaseServer
+          .from('orders')
+          .select('id')
+          .or(`and(buyer_id.eq.${req.uid},seller_id.eq.${userId}),and(seller_id.eq.${req.uid},buyer_id.eq.${userId})`)
+          .limit(1);
+        if (relOrders && relOrders.length > 0) {
+          hasRelationship = true;
+        }
+      }
+
+      if (!hasRelationship) {
+        logSecurityEvent('BOLA_NOTIFICATION_TARGET_BLOCKED', { callerId: req.uid, targetUserId: userId }, req);
+        res.status(403).json({ error: 'Forbidden: No active marketplace relationship with target user.' });
+        return;
+      }
+
+      const safeLink = typeof link === 'string' && link.trim() && isSafeHttpUrl(link) ? sanitizeString(link, 200) : null;
+
       const notifRecord = {
         id: `n_${Date.now()}_${crypto.randomInt(100, 999)}`,
         user_id: userId,
@@ -3087,7 +3798,7 @@ async function startServer() {
         text_en: sanitizeString(text_en, 1000),
         text_fr: sanitizeString(text_fr || text_en, 1000),
         is_read: false,
-        link: link ? sanitizeString(link, 200) : null,
+        link: safeLink,
         metadata: metadata && typeof metadata === 'object' ? { ...metadata, senderId: req.uid } : { senderId: req.uid },
         timestamp: new Date().toISOString(),
       };
@@ -3155,7 +3866,10 @@ async function startServer() {
   });
 
   app.get('/api/folders/:businessId', requireAuth, async (req, res) => {
-    const { businessId } = req.params;
+    const businessId = getRouteParam(req.params.businessId);
+    if (!isValidSafeId(businessId)) {
+      return res.status(400).json({ error: 'Invalid business identifier.' });
+    }
     if (req.uid !== businessId && !req.isAdmin) {
       return res.status(403).json({ error: 'Forbidden' });
     }
@@ -3291,14 +4005,15 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
       timestamp: new Date().toISOString(),
       adminConfigured: isAdminConfigured(),
       measures: {
-        authentication: 'HttpOnly session cookies & scrypt PIN hashes',
+        authentication: 'HttpOnly JWT cookies (HS256) with server-side revocation & scrypt hashes',
         adminAuth: 'Server-verified admin username & scrypt/env passcode',
         apiKeysHidden: 'Zero keys in client code; server-side proxies only',
         piiProjection: 'Public profile endpoints stripped of PII & KYC biometrics',
         spamProtection: 'Honeypot, timing, content heuristics, and rate budgets active',
         joinedQueries: 'Single relational joins for gigs, orders, reviews, and messages',
         httpsEnforced: 'Production redirect and HSTS enabled',
-        corsAndCsrf: 'Strict Origin/Referer allowlist active',
+        corsAndCsrf: 'Strict Origin/Referer allowlist + signed double-submit CSRF active',
+        webhooks: 'Raw-body HMAC-SHA256 signature & replay window enforcement',
       },
     });
   });
@@ -3315,8 +4030,15 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.use((req, res, next) => {
+      const p = req.path.toLowerCase();
+      if (p.endsWith('.map') || p.endsWith('.cjs') || p.startsWith('/.vite')) {
+        return res.status(404).json({ error: 'Resource not found' });
+      }
+      next();
+    });
+    app.use(express.static(distPath, { dotfiles: 'ignore', index: false }));
+    app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

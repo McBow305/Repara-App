@@ -22,11 +22,23 @@ export const SUPABASE_URL = normalizeSupabaseUrl(env.VITE_SUPABASE_URL);
 export const SUPABASE_ANON_KEY = (env.VITE_SUPABASE_ANON_KEY || '').trim();
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
+const inMemoryAuthStore = new Map<string, string>();
+const memoryStorage = {
+  getItem: (key: string): string | null => inMemoryAuthStore.get(key) ?? null,
+  setItem: (key: string, value: string): void => {
+    inMemoryAuthStore.set(key, value);
+  },
+  removeItem: (key: string): void => {
+    inMemoryAuthStore.delete(key);
+  },
+};
+
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {
-        persistSession: true,
-        autoRefreshToken: true,
+        storage: memoryStorage,
+        persistSession: false,
+        autoRefreshToken: false,
         detectSessionInUrl: true,
       },
     })

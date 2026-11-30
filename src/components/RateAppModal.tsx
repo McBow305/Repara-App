@@ -21,10 +21,10 @@ export const RateAppModal = ({ onClose }: { onClose: () => void }) => {
            <p className="text-coffee/80 text-sm mb-4">
              {locale === 'en' ? 'Love using Repara? Please take a moment to rate us on your preferred app store.' : 'Vous aimez utiliser Repara ? Prenez un moment pour nous évaluer sur votre boutique d\'applications préférée.'}
            </p>
-           <a href="#" target="_blank" className="w-full bg-coffee text-cream text-sm font-bold py-3 rounded-xl hover:bg-espresso transition-colors block">
+           <a href="#rate-ios" rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); onClose(); }} className="w-full bg-coffee text-cream text-sm font-bold py-3 rounded-xl hover:bg-espresso transition-colors block">
              App Store (iOS)
            </a>
-           <a href="#" target="_blank" className="w-full bg-cream-alt border border-coffee/20 text-coffee text-sm font-bold py-3 rounded-xl hover:bg-coffee/5 transition-colors block">
+           <a href="#rate-android" rel="noopener noreferrer" onClick={(e) => { e.preventDefault(); onClose(); }} className="w-full bg-cream-alt border border-coffee/20 text-coffee text-sm font-bold py-3 rounded-xl hover:bg-coffee/5 transition-colors block">
              Google Play (Android)
            </a>
         </div>

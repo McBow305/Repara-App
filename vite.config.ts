@@ -22,6 +22,7 @@ export default defineConfig(({mode}) => {
       ws: false,
     },
     build: {
+      sourcemap: false,
       chunkSizeWarningLimit: 700,
       rollupOptions: {
         output: {

@@ -298,7 +298,7 @@ ALTER TABLE public.reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shared_folders ENABLE ROW LEVEL SECURITY;
 
--- Profiles policies
+-- Profiles policies (column-level GRANTS below restrict anon/authenticated SELECT to public directory columns only)
 DROP POLICY IF EXISTS "Public profiles are readable by everyone" ON public.profiles;
 CREATE POLICY "Public profiles are readable by everyone" 
     ON public.profiles FOR SELECT 
@@ -307,23 +307,41 @@ CREATE POLICY "Public profiles are readable by everyone"
 DROP POLICY IF EXISTS "Users can insert their own profile" ON public.profiles;
 CREATE POLICY "Users can insert their own profile" 
     ON public.profiles FOR INSERT 
-    WITH CHECK (auth.uid() = id OR auth.role() = 'service_role');
+    WITH CHECK (
+        auth.role() = 'service_role'
+        OR (
+            auth.uid() = id
+            AND role IN ('individual', 'business')
+            AND is_verified = false
+            AND is_suspended = false
+        )
+    );
 
 DROP POLICY IF EXISTS "Users can update their own profile" ON public.profiles;
 CREATE POLICY "Users can update their own profile" 
     ON public.profiles FOR UPDATE 
-    USING (auth.uid() = id OR auth.role() = 'service_role');
+    USING (auth.uid() = id OR auth.role() = 'service_role')
+    WITH CHECK (
+        auth.role() = 'service_role'
+        OR (
+            auth.uid() = id
+            AND role IN ('individual', 'business')
+            AND is_verified = (SELECT p.is_verified FROM public.profiles p WHERE p.id = auth.uid())
+            AND is_suspended = (SELECT p.is_suspended FROM public.profiles p WHERE p.id = auth.uid())
+        )
+    );
 
--- Username index policies
+-- Username index policies (prevent public email scraping via anon key)
 DROP POLICY IF EXISTS "Public can view username index" ON public.username_index;
-CREATE POLICY "Public can view username index" 
+CREATE POLICY "Owner or service views username index" 
     ON public.username_index FOR SELECT 
-    USING (true);
+    USING (auth.uid()::text = uid OR auth.role() = 'service_role');
 
 DROP POLICY IF EXISTS "Allow username insertion" ON public.username_index;
 CREATE POLICY "Allow username insertion" 
     ON public.username_index FOR ALL 
-    USING (auth.uid()::text = uid OR auth.role() = 'service_role');
+    USING (auth.uid()::text = uid OR auth.role() = 'service_role')
+    WITH CHECK (auth.uid()::text = uid OR auth.role() = 'service_role');
 
 -- Gigs policies
 DROP POLICY IF EXISTS "Public gigs are viewable by all" ON public.gigs;
@@ -334,7 +352,8 @@ CREATE POLICY "Public gigs are viewable by all"
 DROP POLICY IF EXISTS "Sellers can manage their own gigs" ON public.gigs;
 CREATE POLICY "Sellers can manage their own gigs" 
     ON public.gigs FOR ALL 
-    USING (auth.uid() = seller_id OR auth.role() = 'service_role');
+    USING (auth.uid() = seller_id OR auth.role() = 'service_role')
+    WITH CHECK (auth.uid() = seller_id OR auth.role() = 'service_role');
 
 -- Orders policies
 DROP POLICY IF EXISTS "Users can view their own orders" ON public.orders;
@@ -343,9 +362,16 @@ CREATE POLICY "Users can view their own orders"
     USING (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role');
 
 DROP POLICY IF EXISTS "Users can create and update orders" ON public.orders;
-CREATE POLICY "Users can create and update orders" 
-    ON public.orders FOR ALL 
-    USING (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role');
+DROP POLICY IF EXISTS "Buyers can create orders" ON public.orders;
+CREATE POLICY "Buyers can create orders"
+    ON public.orders FOR INSERT
+    WITH CHECK (auth.uid() = buyer_id OR auth.role() = 'service_role');
+
+DROP POLICY IF EXISTS "Order parties can update orders" ON public.orders;
+CREATE POLICY "Order parties can update orders"
+    ON public.orders FOR UPDATE
+    USING (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role')
+    WITH CHECK (auth.uid() = buyer_id OR auth.uid() = seller_id OR auth.role() = 'service_role');
 
 -- Messages policies
 DROP POLICY IF EXISTS "Users can view their own messages" ON public.messages;
@@ -356,7 +382,7 @@ CREATE POLICY "Users can view their own messages"
 DROP POLICY IF EXISTS "Users can send messages" ON public.messages;
 CREATE POLICY "Users can send messages" 
     ON public.messages FOR INSERT 
-    WITH CHECK (auth.uid() = sender_id OR auth.role() = 'service_role');
+    WITH CHECK ((auth.uid() = sender_id AND sender_id != receiver_id) OR auth.role() = 'service_role');
 
 -- Reviews policies
 DROP POLICY IF EXISTS "Reviews are publicly viewable" ON public.reviews;
@@ -367,25 +393,35 @@ CREATE POLICY "Reviews are publicly viewable"
 DROP POLICY IF EXISTS "Reviewers can write reviews" ON public.reviews;
 CREATE POLICY "Reviewers can write reviews" 
     ON public.reviews FOR INSERT 
-    WITH CHECK (auth.uid() = reviewer_id OR auth.role() = 'service_role');
+    WITH CHECK ((auth.uid() = reviewer_id AND reviewer_id != reviewee_id) OR auth.role() = 'service_role');
 
 -- Notifications policies
 DROP POLICY IF EXISTS "Users view their own notifications" ON public.notifications;
 CREATE POLICY "Users view their own notifications" 
     ON public.notifications FOR ALL 
-    USING (auth.uid() = user_id OR auth.role() = 'service_role');
+    USING (auth.uid() = user_id OR auth.role() = 'service_role')
+    WITH CHECK (auth.uid() = user_id OR auth.role() = 'service_role');
 
 -- Shared folders policies
 DROP POLICY IF EXISTS "Business manages own shared folders" ON public.shared_folders;
 CREATE POLICY "Business manages own shared folders" 
     ON public.shared_folders FOR ALL 
-    USING (auth.uid() = business_id OR auth.role() = 'service_role');
+    USING (auth.uid() = business_id OR auth.role() = 'service_role')
+    WITH CHECK (auth.uid() = business_id OR auth.role() = 'service_role');
 
--- 7. TABLE PERMISSIONS & ROLE GRANTS
+-- 7. TABLE PERMISSIONS & LEAST-PRIVILEGE COLUMN GRANTS
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 
-GRANT SELECT ON TABLE public.profiles TO anon, authenticated;
-GRANT SELECT ON TABLE public.username_index TO anon, authenticated;
+-- Prevent direct anon/authenticated reads of PII & KYC columns (email, phone, company_phone, registration_number, document_url, id_images, selfie_video, suspension_reason, team_members)
+REVOKE ALL ON TABLE public.profiles FROM anon, authenticated;
+GRANT SELECT (
+    id, username, company_name, role, is_verified, verification_label,
+    profile_pic, bio, skills, is_suspended, preferred_language,
+    hq_location, website_url, buyer_data, seller_data, created_at, updated_at
+) ON TABLE public.profiles TO anon, authenticated;
+
+REVOKE ALL ON TABLE public.username_index FROM anon;
+GRANT SELECT ON TABLE public.username_index TO authenticated, service_role;
 GRANT SELECT ON TABLE public.gigs TO anon, authenticated;
 GRANT SELECT ON TABLE public.reviews TO anon, authenticated;
 

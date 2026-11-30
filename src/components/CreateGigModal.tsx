@@ -130,6 +130,16 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
   };
 
   const processMediaFile = (file: File) => {
+    const allowedImages = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const allowedVideos = ['video/mp4', 'video/webm', 'video/quicktime'];
+    if (!allowedImages.includes(file.type) && !allowedVideos.includes(file.type)) {
+      setFileError(
+        locale === 'en'
+          ? 'Unsupported file format. Please upload JPG, PNG, WebP, MP4, or WebM.'
+          : 'Format non supporté. Utilisez JPG, PNG, WebP, MP4 ou WebM.'
+      );
+      return;
+    }
     if (file.size > 15 * 1024 * 1024) {
       setFileError(locale === 'en' ? 'File too large (Max 15MB)' : 'Fichier trop volumineux (Max 15MB)');
       return;
