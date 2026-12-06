@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useState, Suspense, lazy } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import { Settings, HelpCircle, Star, MessageSquare } from 'lucide-react';
-import { FaqModal } from '../components/FaqModal';
-import { RateAppModal } from '../components/RateAppModal';
-import { AiChat } from '../components/AiChat';
 import { motion } from 'motion/react';
 import { usePageSeo } from '../utils/seo';
+
+const FaqModal = lazy(() => import('../components/FaqModal').then((m) => ({ default: m.FaqModal })));
+const RateAppModal = lazy(() =>
+  import('../components/RateAppModal').then((m) => ({ default: m.RateAppModal }))
+);
+const AiChat = lazy(() => import('../components/AiChat').then((m) => ({ default: m.AiChat })));
 
 export const LandingPage = () => {
   const navigate = useNavigate();
@@ -33,16 +36,16 @@ export const LandingPage = () => {
     hidden: { opacity: 0 },
     visible: { 
       opacity: 1,
-      transition: { staggerChildren: 0.1, delayChildren: 0.2 }
+      transition: { staggerChildren: 0.06, delayChildren: 0.05 }
     }
   };
 
   const itemVariants = {
-    hidden: { opacity: 0, y: 20 },
+    hidden: { opacity: 0, y: 12 },
     visible: { 
       opacity: 1, 
       y: 0,
-      transition: { type: "spring" as const, stiffness: 100, damping: 20 }
+      transition: { type: "spring" as const, stiffness: 120, damping: 20 }
     }
   };
 
@@ -50,9 +53,11 @@ export const LandingPage = () => {
     <div className="min-h-screen bg-futuristic flex items-center justify-center p-3 sm:p-6 relative overflow-x-hidden w-full max-w-[100vw]">
       
       {/* Modals */}
-      {showFaq && <FaqModal onClose={() => setShowFaq(false)} />}
-      {showRate && <RateAppModal onClose={() => setShowRate(false)} />}
-      {showChat && <AiChat onClose={() => setShowChat(false)} />}
+      <Suspense fallback={null}>
+        {showFaq && <FaqModal onClose={() => setShowFaq(false)} />}
+        {showRate && <RateAppModal onClose={() => setShowRate(false)} />}
+        {showChat && <AiChat onClose={() => setShowChat(false)} />}
+      </Suspense>
 
       {/* Language Toggle Form Control */}
       <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }} className="absolute top-3 right-3 sm:top-6 sm:right-6 z-50 flex items-center gap-1.5 sm:gap-2 bg-coffee/80 backdrop-blur-md p-1 rounded-full border border-cream/20">

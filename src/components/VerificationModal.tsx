@@ -98,7 +98,8 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
           canvas.height = height;
           const ctx = canvas.getContext('2d');
           ctx?.drawImage(img, 0, 0, width, height);
-          resolve(canvas.toDataURL('image/jpeg', 0.75));
+          const webp = canvas.toDataURL('image/webp', 0.80);
+          resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.75));
         };
         img.onerror = reject;
         img.src = e.target?.result as string;
@@ -173,7 +174,8 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
     canvas.height = video.videoHeight || 720;
     const ctx = canvas.getContext('2d');
     ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+    const webp = canvas.toDataURL('image/webp', 0.82);
+    const dataUrl = webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.8);
 
     if (activeCameraTarget === 'front') {
       setIdFrontUrl(dataUrl);

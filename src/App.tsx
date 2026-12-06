@@ -3,121 +3,146 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
-import { AuthPage } from './pages/AuthPage';
-import { MarketplaceLayout } from './pages/MarketplaceLayout';
-import { BusinessDashboard } from './pages/BusinessDashboard';
-import { AdminDashboard } from './pages/AdminDashboard';
-import { LandingPage } from './pages/LandingPage';
-import { SplashScreen } from './components/SplashScreen';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
+import { RouteSkeleton, AdminTableSkeleton, AuthBootstrapSkeleton } from './components/Skeletons';
 
-import { LegalPage } from './pages/LegalPage';
-import { CookieConsent } from './components/CookieConsent';
+const LandingPage = lazy(() =>
+  import('./pages/LandingPage').then((m) => ({ default: m.LandingPage }))
+);
+const AuthPage = lazy(() =>
+  import('./pages/AuthPage').then((m) => ({ default: m.AuthPage }))
+);
+const LegalPage = lazy(() =>
+  import('./pages/LegalPage').then((m) => ({ default: m.LegalPage }))
+);
+const MarketplaceLayout = lazy(() =>
+  import('./pages/MarketplaceLayout').then((m) => ({ default: m.MarketplaceLayout }))
+);
+const BusinessDashboard = lazy(() =>
+  import('./pages/BusinessDashboard').then((m) => ({ default: m.BusinessDashboard }))
+);
+const AdminDashboard = lazy(() =>
+  import('./pages/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const CookieConsent = lazy(() =>
+  import('./components/CookieConsent').then((m) => ({ default: m.CookieConsent }))
+);
 
 const Gatekeeper = ({ children }: { children: React.ReactNode }) => {
-  const { user } = useAuth();
-  if (!user) {
-    return <Navigate to="/auth" />;
-  }
+  const { user, loading } = useAuth();
+  if (loading) return <AuthBootstrapSkeleton />;
+  if (!user) return <Navigate to="/auth" replace />;
   return <>{children}</>;
 };
 
 const AdminGatekeeper = ({ children }: { children: React.ReactNode }) => {
-  const { user } = useAuth();
-  if (!user || user.role !== 'admin') {
-    return <Navigate to="/auth" />;
-  }
+  const { user, loading } = useAuth();
+  if (loading) return <AdminTableSkeleton />;
+  if (!user || user.role !== 'admin') return <Navigate to="/auth" replace />;
   return <>{children}</>;
 };
 
 const BusinessGatekeeper = ({ children }: { children: React.ReactNode }) => {
-  const { user } = useAuth();
+  const { user, loading } = useAuth();
+  if (loading) return <RouteSkeleton />;
   if (!user || (user.role !== 'business' && user.role !== 'admin')) {
-    return <Navigate to="/auth" />;
+    return <Navigate to="/auth" replace />;
   }
   return <>{children}</>;
 };
 
 const RoleRedirect = () => {
   const { user } = useAuth();
-  
+
   if (!user) return <LandingPage />;
-  
-  if (user.role === 'admin') return <Navigate to="/admin" />;
-  if (user.role === 'business') return <Navigate to="/business-dashboard" />;
-  
-  return <Navigate to="/marketplace" />;
+  if (user.role === 'admin') return <Navigate to="/admin" replace />;
+  if (user.role === 'business') return <Navigate to="/business-dashboard" replace />;
+  return <Navigate to="/marketplace" replace />;
 };
 
 const AnimatedRoutes = () => {
   const location = useLocation();
   return (
     <Routes location={location} key={location.pathname}>
-      <Route path="/" element={<RoleRedirect />} />
-      <Route path="/auth" element={
-        <motion.div initial={{ opacity: 0, y: 15 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease: "easeOut" }} className="h-full">
-          <AuthPage />
-        </motion.div>
-      } />
-      <Route path="/legal" element={<LegalPage />} />
+      <Route
+        path="/"
+        element={
+          <Suspense fallback={<RouteSkeleton />}>
+            <RoleRedirect />
+          </Suspense>
+        }
+      />
+      <Route
+        path="/auth"
+        element={
+          <Suspense fallback={<AuthBootstrapSkeleton />}>
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              className="h-full"
+            >
+              <AuthPage />
+            </motion.div>
+          </Suspense>
+        }
+      />
+      <Route
+        path="/legal"
+        element={
+          <Suspense fallback={<RouteSkeleton />}>
+            <LegalPage />
+          </Suspense>
+        }
+      />
       <Route path="/terms" element={<Navigate to="/legal?tab=terms" replace />} />
       <Route path="/privacy" element={<Navigate to="/legal?tab=privacy" replace />} />
       <Route path="/cookies" element={<Navigate to="/legal?tab=cookies" replace />} />
       <Route path="/refund" element={<Navigate to="/legal?tab=refund" replace />} />
-      <Route 
-        path="/marketplace/*" 
+      <Route
+        path="/marketplace/*"
         element={
           <Gatekeeper>
-            <motion.div initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.35, ease: "easeOut" }} className="h-full">
+            <Suspense fallback={<RouteSkeleton />}>
               <MarketplaceLayout />
-            </motion.div>
+            </Suspense>
           </Gatekeeper>
-        } 
+        }
       />
-      <Route 
-        path="/business-dashboard" 
+      <Route
+        path="/business-dashboard"
         element={
           <BusinessGatekeeper>
-            <motion.div initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.35, ease: "easeOut" }} className="h-full">
+            <Suspense fallback={<RouteSkeleton />}>
               <BusinessDashboard />
-            </motion.div>
+            </Suspense>
           </BusinessGatekeeper>
-        } 
+        }
       />
-      <Route 
-        path="/admin" 
+      <Route
+        path="/admin"
         element={
           <AdminGatekeeper>
-            <motion.div initial={{ opacity: 0, scale: 0.99 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.35, ease: "easeOut" }} className="h-full">
+            <Suspense fallback={<AdminTableSkeleton />}>
               <AdminDashboard />
-            </motion.div>
+            </Suspense>
           </AdminGatekeeper>
-        } 
+        }
       />
     </Routes>
   );
 };
 
 export default function App() {
-  const [showSplash, setShowSplash] = useState(true);
-
   return (
     <BrowserRouter>
-      <AnimatePresence>
-        {showSplash ? (
-          <SplashScreen key="splash" onComplete={() => setShowSplash(false)} />
-        ) : null}
-      </AnimatePresence>
-      
-      {!showSplash && (
-        <>
-          <AnimatedRoutes />
-          <CookieConsent />
-        </>
-      )}
+      <AnimatedRoutes />
+      <Suspense fallback={null}>
+        <CookieConsent />
+      </Suspense>
     </BrowserRouter>
   );
 }

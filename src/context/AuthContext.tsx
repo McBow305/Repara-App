@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo } from 'react';
 import { User } from '../services/types';
 import { backend, setMemoryTokens } from '../services/backend';
 import { supabase } from '../services/supabase';
@@ -7,6 +7,7 @@ type AppMode = 'buyer' | 'seller';
 
 interface AuthContextType {
   user: User | null;
+  loading: boolean;
   mode: AppMode;
   setMode: (mode: AppMode) => void;
   login: (user: User) => void;
@@ -24,6 +25,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const refreshUser = useCallback(async () => {
     if (!user?.id || user.role === 'admin') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       const freshUser = await backend.getProfile(user.id);
       if (freshUser) {
@@ -52,7 +54,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }, [user?.id, user?.role]);
 
   useEffect(() => {
-    // Clean up any legacy sensitive localStorage entries from older builds
     try {
       localStorage.removeItem('repara_admin_user');
       localStorage.removeItem('repara_admin_token');
@@ -73,7 +74,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     const bootstrapSession = async () => {
       try {
-        // 1. Authoritative HttpOnly-cookie server session check
         const serverSess = await backend.getSession();
         if (!cancelled && serverSess.authenticated && serverSess.user) {
           setUser(serverSess.user);
@@ -81,7 +81,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           return;
         }
 
-        // 2. Optional Supabase Auth session check if VITE_SUPABASE_* configured
         if (supabase) {
           const {
             data: { session },
@@ -130,13 +129,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
   }, []);
 
-  // Reactive profile synchronization (events + optional realtime + calm 20s refresh)
   useEffect(() => {
     if (!user?.id || user.role === 'admin') return;
 
     const pollInterval = setInterval(() => {
-      refreshUser();
-    }, 20000);
+      if (typeof document === 'undefined' || !document.hidden) {
+        refreshUser();
+      }
+    }, 30000);
+
+    const handleVisibility = () => {
+      if (!document.hidden) refreshUser();
+    };
 
     const handleVerificationEvent = (event: Event) => {
       const customEvt = event as CustomEvent;
@@ -151,6 +155,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       }
     };
 
+    document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('repara_verification_changed', handleVerificationEvent);
     window.addEventListener('repara_profile_updated', handleProfileUpdatedEvent);
 
@@ -176,6 +181,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     return () => {
       clearInterval(pollInterval);
+      document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('repara_verification_changed', handleVerificationEvent);
       window.removeEventListener('repara_profile_updated', handleProfileUpdatedEvent);
       if (supabase && channel) {
@@ -184,36 +190,33 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
   }, [user?.id, user?.role, refreshUser]);
 
-  const setMode = (newMode: AppMode) => {
+  const setMode = useCallback((newMode: AppMode) => {
     setModeState(newMode);
     localStorage.setItem('repara_mode', newMode);
-  };
+  }, []);
 
-  const login = (newUser: User) => {
+  const login = useCallback((newUser: User) => {
     setUser(newUser);
-  };
+  }, []);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     await backend.logoutSession();
     setUser(null);
     localStorage.removeItem('repara_mode');
     setModeState('buyer');
-  };
+  }, []);
 
-  const updateUserContext = (updatedUser: User) => {
+  const updateUserContext = useCallback((updatedUser: User) => {
     setUser(updatedUser);
-  };
+  }, []);
 
-  if (loading) {
-    return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[#2D1B17] text-[#FFFDD0]">
-        Loading Repara...
-      </div>
-    );
-  }
+  const contextValue = useMemo(
+    () => ({ user, loading, mode, setMode, login, logout, updateUserContext, refreshUser }),
+    [user, loading, mode, setMode, login, logout, updateUserContext, refreshUser]
+  );
 
   return (
-    <AuthContext.Provider value={{ user, mode, setMode, login, logout, updateUserContext, refreshUser }}>
+    <AuthContext.Provider value={contextValue}>
       {user?.isSuspended ? (
         <div className="h-screen w-screen flex flex-col items-center justify-center bg-[#2D1B17] text-[#FFFDD0] p-4 text-center">
           <div className="bg-red-900/20 border border-red-500/30 p-8 rounded-2xl max-w-md w-full">

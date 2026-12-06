@@ -4,7 +4,11 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(({mode}) => {
+  const cdnBase = (process.env.VITE_CDN_URL || '').trim();
+  const normalizedBase = cdnBase ? (cdnBase.endsWith('/') ? cdnBase : `${cdnBase}/`) : '/';
+
   return {
+    base: normalizedBase,
     plugins: [react(), tailwindcss()],
     // No define/env injection of secret keys here on purpose: GEMINI_API_KEY
     // and RESEND_API_KEY must only ever be read server-side (see server.ts).
@@ -23,7 +27,8 @@ export default defineConfig(({mode}) => {
     },
     build: {
       sourcemap: false,
-      chunkSizeWarningLimit: 700,
+      assetsInlineLimit: 4096,
+      chunkSizeWarningLimit: 350,
       rollupOptions: {
         output: {
           manualChunks: {

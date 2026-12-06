@@ -1,24 +1,90 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, Suspense, lazy } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { backend } from '../services/backend';
-import { User, ServiceGig, SharedFolder } from '../services/types';
-import { LogOut, Verified, Folder, Users, Search, Plus, MapPin, Star, X, Settings } from 'lucide-react';
+import { User, SharedFolder } from '../services/types';
+import { LogOut, Verified, Folder, Search, Plus, MapPin, Star, X, Settings } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { ProfileModal } from '../components/ProfileModal';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
 
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
 import { usePageSeo } from '../utils/seo';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
-
 import { safeWebsiteHref } from '../utils/urlSafety';
+import { useDebouncedValue, usePageVisible } from '../utils/usePerformance';
+import { OptimizedImage } from '../components/OptimizedImage';
+import { RouteSkeleton } from '../components/Skeletons';
+
+const ProfileModal = lazy(() =>
+  import('../components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
+);
+
+interface SpecialistCardProps {
+  specialist: User;
+  locale: string;
+  memberSinceLabel: string;
+  onRequestQuote: (username: string) => void;
+}
+
+const SpecialistCard = React.memo(({ specialist, locale, memberSinceLabel, onRequestQuote }: SpecialistCardProps) => (
+  <div className="bg-white rounded-2xl p-4 border border-coffee/5 shadow-sm flex flex-col justify-between hover:shadow-md transition-shadow">
+    <div className="flex items-start justify-between">
+      <div className="flex gap-3">
+        <div className="relative shrink-0">
+          <OptimizedImage
+            src={specialist.profilePic}
+            fallbackName={specialist.username}
+            className="w-14 h-14 rounded-xl object-cover border-2 border-cream shadow-md"
+            alt="Profile"
+            width={56}
+            height={56}
+          />
+          <span className="absolute -bottom-1 -right-1 filter drop-shadow">
+            <GoldenTick size={16} />
+          </span>
+        </div>
+        <div>
+          <div className="flex items-center gap-1.5">
+            <h3 className="font-bold text-coffee text-sm">{specialist.username}</h3>
+            <GoldenTick size={15} />
+          </div>
+          <p className="text-xs font-medium text-coffee/60 italic line-clamp-2">{specialist.bio || 'Professional Specialist'}</p>
+          <div className="mt-1 flex items-center gap-2 text-xs font-bold text-coffee">
+            <span className="flex items-center gap-1">4.9 <Star size={10} className="fill-gold text-gold"/></span>
+            <span className="text-[10px] text-coffee/40 font-normal">(120+ reviews)</span>
+          </div>
+        </div>
+      </div>
+      <span className="bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider flex items-center gap-1">
+        <GoldenTick size={12} /> PRO
+      </span>
+    </div>
+    <div className="mt-4 flex flex-wrap items-center gap-2 text-[10px] text-coffee/60">
+      <span className="flex items-center gap-1 font-semibold text-coffee/80 bg-coffee/5 px-2 py-0.5 rounded">
+        <MapPin size={10} className="text-gold" /> {specialist.hqLocation || 'Douala, Littoral'}
+      </span>
+      <span className="bg-coffee/5 px-1.5 py-0.5 rounded">{memberSinceLabel} {new Date(specialist.createdAt).getFullYear()}</span>
+    </div>
+    <div className="mt-4 flex items-center justify-between border-t border-coffee/5 pt-3">
+      <div>
+        <span className="text-[10px] text-coffee/40 uppercase font-bold tracking-tight">Starts from</span>
+        <p className="font-bold text-sm text-coffee">25.000 FCFA</p>
+      </div>
+      <button onClick={() => onRequestQuote(specialist.username)} className="px-3 py-1.5 bg-coffee text-cream rounded-lg text-xs font-bold hover:bg-coffee/90 transition-colors shadow-sm cursor-pointer">
+        {locale === 'en' ? 'Request Quote' : 'Devis'}
+      </button>
+    </div>
+  </div>
+));
 
 export const BusinessDashboard = () => {
   const { user, logout, updateUserContext } = useAuth();
   const { t, locale, setLocale } = useLanguage();
   const navigate = useNavigate();
   const [specialists, setSpecialists] = useState<User[]>([]);
+  const [specialistsPage, setSpecialistsPage] = useState(1);
+  const [specialistsHasMore, setSpecialistsHasMore] = useState(false);
+  const [loadingMoreSpecialists, setLoadingMoreSpecialists] = useState(false);
   const [folders, setFolders] = useState<SharedFolder[]>([]);
   const [loading, setLoading] = useState(true);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -27,6 +93,7 @@ export const BusinessDashboard = () => {
   const [quoteModalOpen, setQuoteModalOpen] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebouncedValue(searchQuery, 200);
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
   const [minRating, setMinRating] = useState<number>(0);
 
@@ -39,6 +106,7 @@ export const BusinessDashboard = () => {
   const inviteSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
   const folderSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
   const quoteSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 900 });
+  const isVisible = usePageVisible();
 
   usePageSeo({
     title: locale === 'en' ? 'Business Portal — Repara Enterprise' : 'Portail Entreprise — Repara Business',
@@ -51,13 +119,13 @@ export const BusinessDashboard = () => {
     locale: locale as 'en' | 'fr',
   });
 
-  const filterVerifiedSpecialists = (users: User[]) => {
+  const filterVerifiedSpecialists = useCallback((users: User[]) => {
     return users.filter(u => 
       u.role === 'individual' && 
       Boolean(u.isVerified || u.verificationLabel === 'verified') && 
       !u.isSuspended
     );
-  };
+  }, []);
 
   useEffect(() => {
     if (!user || user.role !== 'business') {
@@ -66,35 +134,59 @@ export const BusinessDashboard = () => {
     }
 
     const fetchBusinessData = async () => {
-      const allUsers = await backend.getUsers();
-      const fs = await backend.getSharedFolders(user.id);
-      setSpecialists(filterVerifiedSpecialists(allUsers));
-      setFolders(fs);
-      setLoading(false);
+      try {
+        const [uRes, fs] = await Promise.all([
+          backend.getUsersPage(1, 40, { role: 'individual' }),
+          backend.getSharedFolders(user.id),
+        ]);
+        setSpecialists(filterVerifiedSpecialists(uRes.items));
+        setSpecialistsPage(1);
+        setSpecialistsHasMore(uRes.hasMore);
+        setFolders(fs);
+      } finally {
+        setLoading(false);
+      }
     };
 
     fetchBusinessData();
 
-    const interval = setInterval(async () => {
-      try {
-        const allUsers = await backend.getUsers();
-        setSpecialists(filterVerifiedSpecialists(allUsers));
-      } catch {
-        // ignore
-      }
-    }, 20000);
-
     const onVerifChanged = async () => {
-      const allUsers = await backend.getUsers();
-      setSpecialists(filterVerifiedSpecialists(allUsers));
+      const uRes = await backend.getUsersPage(1, 40, { role: 'individual' });
+      setSpecialists(filterVerifiedSpecialists(uRes.items));
     };
     window.addEventListener('repara_verification_changed', onVerifChanged);
 
     return () => {
-      clearInterval(interval);
       window.removeEventListener('repara_verification_changed', onVerifChanged);
     };
-  }, [user, navigate]);
+  }, [user, navigate, filterVerifiedSpecialists]);
+
+  useEffect(() => {
+    if (!user || !isVisible) return;
+    const interval = setInterval(async () => {
+      try {
+        const uRes = await backend.getUsersPage(1, 40, { role: 'individual' });
+        setSpecialists(filterVerifiedSpecialists(uRes.items));
+      } catch {
+        // ignore
+      }
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [user, isVisible, filterVerifiedSpecialists]);
+
+  const handleLoadMoreSpecialists = async () => {
+    if (loadingMoreSpecialists || !specialistsHasMore) return;
+    setLoadingMoreSpecialists(true);
+    try {
+      const nextPage = specialistsPage + 1;
+      const uRes = await backend.getUsersPage(nextPage, 40, { role: 'individual' });
+      setSpecialists(prev => [...prev, ...filterVerifiedSpecialists(uRes.items)]);
+      setSpecialistsPage(nextPage);
+      setSpecialistsHasMore(uRes.hasMore);
+    } finally {
+      setLoadingMoreSpecialists(false);
+    }
+  };
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -105,13 +197,21 @@ export const BusinessDashboard = () => {
       setModalError(spamCheck.reason);
       return;
     }
+    const prevUser = user;
+    const nextMembers = [...(user.teamMembers || []), { email: inviteEmail, role: inviteRole }];
+    // Optimistic update before server responds
+    updateUserContext({ ...user, teamMembers: nextMembers });
+    setInviteModalOpen(false);
+    const submittedEmail = inviteEmail;
+    const submittedRole = inviteRole;
+    setInviteEmail('');
+    setInviteRole('Viewer');
+
     try {
-      const u = await backend.inviteTeamMember(user.id, inviteEmail, inviteRole, spamCheck.spamMeta);
+      const u = await backend.inviteTeamMember(user.id, submittedEmail, submittedRole, spamCheck.spamMeta);
       updateUserContext(u);
-      setInviteModalOpen(false);
-      setInviteEmail('');
-      setInviteRole('Viewer');
     } catch(err: any) {
+      updateUserContext(prevUser);
       setModalError(err?.message || 'Invite failed');
     }
   };
@@ -125,12 +225,23 @@ export const BusinessDashboard = () => {
       setModalError(spamCheck.reason);
       return;
     }
+    const prevFolders = folders;
+    const optimisticFolder: SharedFolder = {
+      id: `temp_f_${Date.now()}`,
+      businessId: user.id,
+      name: folderName,
+      savedSpecialists: [],
+    };
+    setFolders([...folders, optimisticFolder]);
+    setFolderModalOpen(false);
+    const submittedName = folderName;
+    setFolderName('');
+
     try {
-      const f = await backend.createSharedFolder(user.id, folderName, spamCheck.spamMeta);
-      setFolders([...folders, f]);
-      setFolderModalOpen(false);
-      setFolderName('');
+      const f = await backend.createSharedFolder(user.id, submittedName, spamCheck.spamMeta);
+      setFolders(prev => prev.map(item => (item.id === optimisticFolder.id ? f : item)));
     } catch(err: any) {
+      setFolders(prevFolders);
       setModalError(err?.message || 'Folder creation failed');
     }
   };
@@ -164,7 +275,37 @@ export const BusinessDashboard = () => {
     }
   };
 
-  if (!user || loading) return <div className="min-h-screen bg-coffee-dark flex items-center justify-center text-cream">Loading Enterprise...</div>;
+  const filteredSpecialists = useMemo(() => {
+    return specialists.filter(specialist => {
+      if (selectedRegion !== 'all') {
+        const loc = (specialist.hqLocation || '').toLowerCase();
+        const reg = CAMEROON_REGIONS.find(r => r.id === selectedRegion);
+        const matches = loc.includes(selectedRegion.toLowerCase()) || 
+          (reg && (
+            loc.includes(reg.name_en.toLowerCase()) || 
+            loc.includes(reg.name_fr.toLowerCase()) || 
+            loc.includes(reg.capital_en.toLowerCase()) || 
+            loc.includes(reg.capital_fr.toLowerCase())
+          ));
+        if (!matches) return false;
+      }
+      if (debouncedSearch.trim()) {
+        const q = debouncedSearch.toLowerCase();
+        const match = specialist.username.toLowerCase().includes(q) || 
+          (specialist.bio && specialist.bio.toLowerCase().includes(q)) ||
+          (specialist.skills && specialist.skills.some(s => s.toLowerCase().includes(q)));
+        if (!match) return false;
+      }
+      return true;
+    });
+  }, [specialists, selectedRegion, debouncedSearch]);
+
+  const handleOpenQuote = useCallback((username: string) => {
+    setQuoteDetails(`For specialist: ${username}`);
+    setQuoteModalOpen(true);
+  }, []);
+
+  if (!user || loading) return <RouteSkeleton />;
 
   return (
     <div className="min-h-screen bg-cream text-coffee flex flex-col font-sans">
@@ -211,10 +352,14 @@ export const BusinessDashboard = () => {
                 </p>
               </div>
               <div className="relative shrink-0">
-                <img 
-                  src={user.profilePic || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.companyName || user.username || 'Company')}&background=5C3A24&color=FAF3E7`} 
-                  alt="Company Logo" 
-                  className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl border border-coffee/30 object-cover bg-white" 
+                <OptimizedImage
+                  src={user.profilePic}
+                  fallbackName={user.companyName || user.username || 'Company'}
+                  priority
+                  alt="Company Logo"
+                  className="w-7 h-7 sm:w-9 sm:h-9 rounded-xl border border-coffee/30 object-cover bg-white"
+                  width={36}
+                  height={36}
                 />
                 {Boolean(user.isVerified || user.verificationLabel === 'verified') && (
                   <span className="absolute -bottom-1 -right-1 filter drop-shadow">
@@ -239,8 +384,16 @@ export const BusinessDashboard = () => {
            <div className="bg-white rounded-2xl p-5 shadow-sm border border-coffee/5">
               <div className="text-center mb-6 border-b border-coffee/10 pb-6 relative">
                  <button onClick={() => setProfileOpen(true)} className="absolute top-0 right-0 text-xs bg-coffee/5 px-2 py-1 rounded hover:bg-coffee/10 transition-colors text-coffee">Edit</button>
-                 <div className="relative w-20 h-20 mx-auto mb-3">
-                   <img src={user.profilePic} alt="HQ" className="w-full h-full rounded-2xl object-cover shadow-sm border border-coffee/10 cursor-pointer" onClick={() => setProfileOpen(true)} />
+                 <div className="relative w-20 h-20 mx-auto mb-3 cursor-pointer" onClick={() => setProfileOpen(true)}>
+                   <OptimizedImage
+                     src={user.profilePic}
+                     fallbackName={user.companyName || user.username}
+                     priority
+                     alt="HQ"
+                     className="w-full h-full rounded-2xl object-cover shadow-sm border border-coffee/10"
+                     width={80}
+                     height={80}
+                   />
                    {Boolean(user.isVerified || user.verificationLabel === 'verified') && (
                      <span className="absolute -bottom-2 -right-2 filter drop-shadow">
                        <GoldenTick size={24} />
@@ -354,93 +507,47 @@ export const BusinessDashboard = () => {
            </div>
 
            <div className="flex-1 overflow-y-auto pr-2 grid grid-cols-1 md:grid-cols-2 gap-4 pb-10">
-             {(() => {
-               const filteredSpecialists = specialists.filter(specialist => {
-                 if (selectedRegion !== 'all') {
-                   const loc = (specialist.hqLocation || '').toLowerCase();
-                   const reg = CAMEROON_REGIONS.find(r => r.id === selectedRegion);
-                   const matches = loc.includes(selectedRegion.toLowerCase()) || 
-                     (reg && (
-                       loc.includes(reg.name_en.toLowerCase()) || 
-                       loc.includes(reg.name_fr.toLowerCase()) || 
-                       loc.includes(reg.capital_en.toLowerCase()) || 
-                       loc.includes(reg.capital_fr.toLowerCase())
-                     ));
-                   if (!matches) return false;
-                 }
-                 if (searchQuery.trim()) {
-                   const q = searchQuery.toLowerCase();
-                   const match = specialist.username.toLowerCase().includes(q) || 
-                     (specialist.bio && specialist.bio.toLowerCase().includes(q)) ||
-                     (specialist.skills && specialist.skills.some(s => s.toLowerCase().includes(q)));
-                   if (!match) return false;
-                 }
-                 return true;
-               });
-
-               if (filteredSpecialists.length === 0) {
-                 return (
-                   <div className="col-span-1 md:col-span-2 h-full flex flex-col items-center justify-center text-coffee/40 bg-white shadow-sm border border-coffee/5 rounded-2xl p-8">
-                     <Verified size={48} className="mb-4 opacity-20" />
-                     <p className="font-medium text-center">
-                       {locale === 'en' 
-                         ? 'No verified specialists found matching your criteria.' 
-                         : 'Aucun spécialiste vérifié correspondant à vos critères.'}
-                     </p>
-                     <p className="text-xs text-coffee/40 mt-1 text-center">
-                       {locale === 'en' 
-                         ? 'Only Golden-Tick approved individual service providers are listed.' 
-                         : 'Seuls les prestataires individuels approuvés avec le badge doré sont répertoriés.'}
-                     </p>
-                   </div>
-                 );
-               }
-
-               return filteredSpecialists.map(specialist => (
-                 <div key={specialist.id} className="bg-white rounded-2xl p-4 border border-coffee/5 shadow-sm flex flex-col justify-between hover:shadow-md transition-shadow">
-                   <div className="flex items-start justify-between">
-                     <div className="flex gap-3">
-                       <div className="relative shrink-0">
-                         <img src={specialist.profilePic} className="w-14 h-14 rounded-xl object-cover border-2 border-cream shadow-md" alt="Profile" />
-                         <span className="absolute -bottom-1 -right-1 filter drop-shadow">
-                           <GoldenTick size={16} />
-                         </span>
-                       </div>
-                       <div>
-                         <div className="flex items-center gap-1.5 ">
-                            <h3 className="font-bold text-coffee text-sm">{specialist.username}</h3>
-                            <GoldenTick size={15} />
-                         </div>
-                         <p className="text-xs font-medium text-coffee/60 italic line-clamp-2">{specialist.bio || 'Professional Specialist'}</p>
-                         
-                         <div className="mt-1 flex items-center gap-2 text-xs font-bold text-coffee">
-                           <span className="flex items-center gap-1">4.9 <Star size={10} className="fill-gold text-gold"/></span>
-                           <span className="text-[10px] text-coffee/40 font-normal">(120+ reviews)</span>
-                         </div>
-                       </div>
-                     </div>
-                     <span className="bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider flex items-center gap-1">
-                       <GoldenTick size={12} /> PRO
-                     </span>
-                   </div>
-                   <div className="mt-4 flex flex-wrap items-center gap-2 text-[10px] text-coffee/60">
-                     <span className="flex items-center gap-1 font-semibold text-coffee/80 bg-coffee/5 px-2 py-0.5 rounded">
-                       <MapPin size={10} className="text-gold" /> {specialist.hqLocation || 'Douala, Littoral'}
-                     </span>
-                     <span className="bg-coffee/5 px-1.5 py-0.5 rounded">{t('member.since')} {new Date(specialist.createdAt).getFullYear()}</span>
-                   </div>
-                   <div className="mt-4 flex items-center justify-between border-t border-coffee/5 pt-3">
-                     <div>
-                       <span className="text-[10px] text-coffee/40 uppercase font-bold tracking-tight">Starts from</span>
-                       <p className="font-bold text-sm text-coffee">25.000 FCFA</p>
-                     </div>
-                     <button onClick={() => { setQuoteDetails(`For specialist: ${specialist.username}`); setQuoteModalOpen(true); }} className="px-3 py-1.5 bg-coffee text-cream rounded-lg text-xs font-bold hover:bg-coffee/90 transition-colors shadow-sm">
-                       {locale === 'en' ? 'Request Quote' : 'Devis'}
+             {filteredSpecialists.length === 0 ? (
+               <div className="col-span-1 md:col-span-2 h-full flex flex-col items-center justify-center text-coffee/40 bg-white shadow-sm border border-coffee/5 rounded-2xl p-8">
+                 <Verified size={48} className="mb-4 opacity-20" />
+                 <p className="font-medium text-center">
+                   {locale === 'en' 
+                     ? 'No verified specialists found matching your criteria.' 
+                     : 'Aucun spécialiste vérifié correspondant à vos critères.'}
+                 </p>
+                 <p className="text-xs text-coffee/40 mt-1 text-center">
+                   {locale === 'en' 
+                     ? 'Only Golden-Tick approved individual service providers are listed.' 
+                     : 'Seuls les prestataires individuels approuvés avec le badge doré sont répertoriés.'}
+                 </p>
+               </div>
+             ) : (
+               <>
+                 {filteredSpecialists.map(specialist => (
+                   <SpecialistCard
+                     key={specialist.id}
+                     specialist={specialist}
+                     locale={locale}
+                     memberSinceLabel={t('member.since')}
+                     onRequestQuote={handleOpenQuote}
+                   />
+                 ))}
+                 {specialistsHasMore && (
+                   <div className="col-span-1 md:col-span-2 text-center pt-2">
+                     <button
+                       type="button"
+                       onClick={handleLoadMoreSpecialists}
+                       disabled={loadingMoreSpecialists}
+                       className="px-5 py-2.5 bg-white hover:bg-cream text-coffee border border-coffee/15 font-bold text-xs rounded-xl shadow-sm disabled:opacity-50"
+                     >
+                       {loadingMoreSpecialists
+                         ? locale === 'en' ? 'Loading...' : 'Chargement...'
+                         : locale === 'en' ? 'Load More Specialists' : 'Charger plus de spécialistes'}
                      </button>
                    </div>
-                 </div>
-               ));
-             })()}
+                 )}
+               </>
+             )}
            </div>
         </section>
 
@@ -480,7 +587,7 @@ export const BusinessDashboard = () => {
                  <div className="bg-cream-alt border border-coffee/5 rounded-xl p-4 hover:bg-coffee/5 transition-colors cursor-pointer">
                     <h4 className="font-bold mb-1">Office AC Overhaul</h4>
                     <div className="w-full bg-coffee/10 rounded-full h-1.5 mb-2">
-                       <div className="bg-coffee h-1.5 rounded-full" style={{ width: '40%' }}></div>
+                       <div className="bg-coffee h-1.5 rounded-full w-2/5"></div>
                     </div>
                     <div className="flex items-center justify-between text-xs text-coffee/60">
                       <span>In Progress</span>
@@ -508,128 +615,156 @@ export const BusinessDashboard = () => {
         </aside>
       </main>
 
-      {/* Modals */}
-      {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
-      
-      {/* Invite Modal */}
+      {/* Quote Success Toast */}
+      {quoteSuccess && (
+        <div className="fixed bottom-6 right-6 z-50 bg-coffee text-cream px-5 py-3 rounded-2xl shadow-2xl border border-gold/40 text-xs font-bold flex items-center gap-2">
+          <Verified size={16} className="text-gold" />
+          <span>{locale === 'en' ? 'Quote request submitted to Repara concierge!' : 'Demande de devis envoyée au service Repara !'}</span>
+        </div>
+      )}
+
+      {/* Invite Team Member Modal */}
       {inviteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-espresso/80 backdrop-blur-sm">
-          <div className="bg-cream w-full max-w-sm rounded-[24px] overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between p-6 border-b border-coffee/10">
-              <h2 className="text-xl font-display font-bold text-coffee">Invite Member</h2>
-              <button onClick={() => setInviteModalOpen(false)} className="p-2 text-coffee/60 hover:text-coffee transition-colors rounded-full hover:bg-coffee/5">
-                <X size={20} />
-              </button>
-            </div>
-            <form onSubmit={handleInvite} className="p-6">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-coffee/10 relative">
+            <button onClick={() => setInviteModalOpen(false)} className="absolute top-4 right-4 text-coffee/50 hover:text-coffee" aria-label="Close">
+              <X size={20} />
+            </button>
+            <h3 className="text-lg font-display font-bold text-coffee mb-2">
+              {locale === 'en' ? 'Invite Team Member' : 'Inviter un membre'}
+            </h3>
+            <p className="text-xs text-coffee/60 mb-4">
+              {locale === 'en' ? 'Collaborate with colleagues on specialist hiring.' : 'Collaborez avec votre équipe sur les recrutements.'}
+            </p>
+            {modalError && <div className="mb-3 p-2.5 rounded-xl bg-red-50 text-red-600 text-xs font-semibold">{modalError}</div>}
+            <form onSubmit={handleInvite} className="space-y-4">
               <HoneypotField value={inviteSpam.honeypot} onChange={inviteSpam.setHoneypot} fieldName="invite_hp" />
-              {modalError && <p className="text-xs font-bold text-red-600 mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{modalError}</p>}
-              <div className="mb-4">
-                <label className="block text-sm font-medium text-coffee/80 mb-1">Email Address</label>
-                <input type="email" required value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} className="w-full bg-white border border-coffee/20 rounded-lg px-4 py-2.5 text-coffee focus:outline-none focus:border-coffee" />
+              <div>
+                <label className="block text-xs font-bold text-coffee mb-1">Work Email</label>
+                <input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={e => setInviteEmail(e.target.value)}
+                  placeholder="colleague@company.cm"
+                  className="w-full px-3 py-2.5 rounded-xl bg-cream-alt border border-coffee/15 text-sm text-coffee focus:outline-none focus:ring-2 focus:ring-coffee"
+                />
               </div>
-              <div className="mb-6">
-                <label className="block text-sm font-medium text-coffee/80 mb-1">Role</label>
-                <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value as 'Viewer' | 'Editor')} className="w-full bg-white border border-coffee/20 rounded-lg px-4 py-2.5 text-coffee focus:outline-none focus:border-coffee">
-                    <option value="Viewer">Viewer</option>
-                    <option value="Editor">Editor</option>
+              <div>
+                <label className="block text-xs font-bold text-coffee mb-1">Role</label>
+                <select
+                  value={inviteRole}
+                  onChange={e => setInviteRole(e.target.value as 'Viewer' | 'Editor')}
+                  className="w-full px-3 py-2.5 rounded-xl bg-cream-alt border border-coffee/15 text-sm text-coffee focus:outline-none"
+                >
+                  <option value="Viewer">Viewer</option>
+                  <option value="Editor">Editor</option>
                 </select>
               </div>
-              <button type="submit" className="w-full bg-coffee text-cream font-medium py-3 rounded-xl hover:bg-espresso transition-colors">Send Invite</button>
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setInviteModalOpen(false)} className="flex-1 py-2.5 rounded-xl border border-coffee/15 text-xs font-bold text-coffee hover:bg-cream">
+                  {locale === 'en' ? 'Cancel' : 'Annuler'}
+                </button>
+                <button type="submit" className="flex-1 py-2.5 rounded-xl bg-coffee text-cream text-xs font-bold hover:bg-coffee/90">
+                  {locale === 'en' ? 'Send Invite' : 'Envoyer'}
+                </button>
+              </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* Folder Modal */}
+      {/* Create Shared Folder Modal */}
       {folderModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-espresso/80 backdrop-blur-sm">
-          <div className="bg-cream w-full max-w-sm rounded-[24px] overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between p-6 border-b border-coffee/10">
-              <h2 className="text-xl font-display font-bold text-coffee">Create Folder</h2>
-              <button onClick={() => setFolderModalOpen(false)} className="p-2 text-coffee/60 hover:text-coffee transition-colors rounded-full hover:bg-coffee/5">
-                <X size={20} />
-              </button>
-            </div>
-            <form onSubmit={handleCreateFolder} className="p-6">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-coffee/10 relative">
+            <button onClick={() => setFolderModalOpen(false)} className="absolute top-4 right-4 text-coffee/50 hover:text-coffee" aria-label="Close">
+              <X size={20} />
+            </button>
+            <h3 className="text-lg font-display font-bold text-coffee mb-2">
+              {locale === 'en' ? 'Create Shared Folder' : 'Créer un dossier partagé'}
+            </h3>
+            {modalError && <div className="mb-3 p-2.5 rounded-xl bg-red-50 text-red-600 text-xs font-semibold">{modalError}</div>}
+            <form onSubmit={handleCreateFolder} className="space-y-4 mt-3">
               <HoneypotField value={folderSpam.honeypot} onChange={folderSpam.setHoneypot} fieldName="folder_hp" />
-              {modalError && <p className="text-xs font-bold text-red-600 mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{modalError}</p>}
-              <label className="block text-sm font-medium text-coffee/80 mb-1">Folder Name</label>
-              <input type="text" required value={folderName} onChange={(e) => setFolderName(e.target.value)} className="w-full bg-white border border-coffee/20 rounded-lg px-4 py-2.5 text-coffee focus:outline-none focus:border-coffee mb-6" />
-              <button type="submit" className="w-full bg-coffee text-cream font-medium py-3 rounded-xl hover:bg-espresso transition-colors">Create</button>
+              <div>
+                <label className="block text-xs font-bold text-coffee mb-1">{locale === 'en' ? 'Folder Name' : 'Nom du dossier'}</label>
+                <input
+                  type="text"
+                  required
+                  value={folderName}
+                  onChange={e => setFolderName(e.target.value)}
+                  placeholder="e.g. Douala HVAC Contractors"
+                  className="w-full px-3 py-2.5 rounded-xl bg-cream-alt border border-coffee/15 text-sm text-coffee focus:outline-none focus:ring-2 focus:ring-coffee"
+                />
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setFolderModalOpen(false)} className="flex-1 py-2.5 rounded-xl border border-coffee/15 text-xs font-bold text-coffee hover:bg-cream">
+                  {locale === 'en' ? 'Cancel' : 'Annuler'}
+                </button>
+                <button type="submit" className="flex-1 py-2.5 rounded-xl bg-coffee text-cream text-xs font-bold hover:bg-coffee/90">
+                  {locale === 'en' ? 'Create Folder' : 'Créer'}
+                </button>
+              </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* Quote Request Modal */}
+      {/* Request Quote Modal */}
       {quoteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-espresso/80 backdrop-blur-sm">
-          <div className="bg-cream w-full max-w-md rounded-[24px] overflow-hidden shadow-2xl">
-            <div className="flex items-center justify-between p-6 border-b border-coffee/10">
-              <h2 className="text-xl font-display font-bold text-coffee">{locale === 'en' ? 'Request a Quote' : 'Demander un devis'}</h2>
-              <button onClick={() => setQuoteModalOpen(false)} className="p-2 text-coffee/60 hover:text-coffee transition-colors rounded-full hover:bg-coffee/5">
-                <X size={20} />
-              </button>
-            </div>
-            <form onSubmit={handleRequestQuote} className="p-6">
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-coffee/10 relative">
+            <button onClick={() => setQuoteModalOpen(false)} className="absolute top-4 right-4 text-coffee/50 hover:text-coffee" aria-label="Close">
+              <X size={20} />
+            </button>
+            <h3 className="text-lg font-display font-bold text-coffee mb-2">
+              {locale === 'en' ? 'Request Enterprise Quote' : 'Demander un devis entreprise'}
+            </h3>
+            <p className="text-xs text-coffee/60 mb-4">
+              {locale === 'en' ? 'Describe the scope, site location, and timeline.' : 'Décrivez les besoins, la ville et les délais.'}
+            </p>
+            {modalError && <div className="mb-3 p-2.5 rounded-xl bg-red-50 text-red-600 text-xs font-semibold">{modalError}</div>}
+            <form onSubmit={handleRequestQuote} className="space-y-4">
               <HoneypotField value={quoteSpam.honeypot} onChange={quoteSpam.setHoneypot} fieldName="quote_hp" />
-              {modalError && <p className="text-xs font-bold text-red-600 mb-3 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{modalError}</p>}
-              <label className="block text-sm font-medium text-coffee/80 mb-1">{locale === 'en' ? 'Project Details' : 'Détails du projet'}</label>
-              <textarea 
-                required 
-                value={quoteDetails} 
-                onChange={(e) => setQuoteDetails(e.target.value)} 
-                className="w-full min-h-[120px] bg-white border border-coffee/20 rounded-lg px-4 py-2.5 text-coffee focus:outline-none focus:border-coffee mb-6 resize-none" 
-                placeholder={locale === 'en' ? 'Describe your project...' : 'Décrivez votre projet...'}
-              ></textarea>
-              <button type="submit" className="w-full bg-coffee text-cream font-medium py-3 rounded-xl hover:bg-espresso transition-colors">{locale === 'en' ? 'Submit Request' : 'Soumettre la demande'}</button>
+              <textarea
+                required
+                rows={4}
+                value={quoteDetails}
+                onChange={e => setQuoteDetails(e.target.value)}
+                placeholder={locale === 'en' ? 'Project details, number of sites, urgency...' : 'Détails du projet, sites, urgence...'}
+                className="w-full px-3 py-2.5 rounded-xl bg-cream-alt border border-coffee/15 text-sm text-coffee focus:outline-none focus:ring-2 focus:ring-coffee"
+              />
+              <div className="flex gap-3 pt-2">
+                <button type="button" onClick={() => setQuoteModalOpen(false)} className="flex-1 py-2.5 rounded-xl border border-coffee/15 text-xs font-bold text-coffee hover:bg-cream">
+                  {locale === 'en' ? 'Cancel' : 'Annuler'}
+                </button>
+                <button type="submit" className="flex-1 py-2.5 rounded-xl bg-coffee text-cream text-xs font-bold hover:bg-coffee/90">
+                  {locale === 'en' ? 'Submit RFQ' : 'Envoyer la demande'}
+                </button>
+              </div>
             </form>
           </div>
-        </div>
-      )}
-
-      {/* Toast Notification */}
-      {quoteSuccess && (
-        <div className="fixed bottom-6 right-6 z-50 bg-coffee-dark text-cream border border-gold/40 px-4 py-2.5 rounded-xl shadow-xl text-xs font-bold flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-gold"></span>
-          <span>{locale === 'en' ? 'Quote request sent successfully to Repara enterprise desk!' : 'Demande de devis envoyée avec succès au bureau entreprise Repara !'}</span>
         </div>
       )}
 
       {/* Business Legal Footer */}
-      <footer className="bg-white border-t border-coffee/10 py-6 px-6 mt-auto">
-        <div className="max-w-[1600px] mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-coffee/60">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-coffee">Repara Business</span>
-            <span>•</span>
-            <span>{locale === 'en' ? 'Serving All 10 Cameroon Regions' : 'Desservant les 10 régions du Cameroun'}</span>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-4 font-medium">
-            <button onClick={() => navigate('/legal?tab=terms')} className="hover:text-coffee transition-colors">
-              {locale === 'en' ? 'Terms & Conditions' : 'Conditions Générales'}
-            </button>
-            <span>•</span>
-            <button onClick={() => navigate('/legal?tab=privacy')} className="hover:text-coffee transition-colors">
-              {locale === 'en' ? 'Privacy Policy' : 'Confidentialité'}
-            </button>
-            <span>•</span>
-            <button onClick={() => navigate('/legal?tab=cookies')} className="hover:text-coffee transition-colors">
-              {locale === 'en' ? 'Cookie Policy' : 'Gestion des Témoins'}
-            </button>
-            <span>•</span>
-            <button onClick={() => navigate('/legal?tab=refund')} className="hover:text-coffee transition-colors">
-              {locale === 'en' ? 'Dispute Policy' : 'Règlement des Litiges'}
-            </button>
+      <footer className="bg-white border-t border-coffee/10 py-4 px-6 mt-auto">
+        <div className="max-w-[1600px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-coffee/60">
+          <span>© {new Date().getFullYear()} Repara Enterprise • Cameroon</span>
+          <div className="flex items-center gap-4 font-semibold">
+            <button type="button" onClick={() => navigate('/privacy')} className="hover:text-coffee transition-colors">Privacy</button>
+            <button type="button" onClick={() => navigate('/terms')} className="hover:text-coffee transition-colors">Terms</button>
+            <button type="button" onClick={() => navigate('/cookies')} className="hover:text-coffee transition-colors">Cookies</button>
           </div>
         </div>
       </footer>
 
       {profileOpen && (
-        <ProfileModal onClose={() => setProfileOpen(false)} />
+        <Suspense fallback={null}>
+          <ProfileModal onClose={() => setProfileOpen(false)} />
+        </Suspense>
       )}
-
     </div>
   );
 };

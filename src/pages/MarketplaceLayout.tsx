@@ -1,11 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useNavigate } from 'react-router-dom';
-import { Search, Bell, LogOut, Verified , Settings, User as UserIcon } from 'lucide-react';
-import { BuyerHome } from './BuyerHome';
-import { SellerDashboard } from './SellerDashboard';
-import { ProfileModal } from '../components/ProfileModal';
+import { Bell, LogOut, Settings } from 'lucide-react';
 import { SmartDiagnoseSearch } from '../components/SmartDiagnoseSearch';
 import { backend } from '../services/backend';
 import { AppNotification } from '../services/types';
@@ -13,6 +10,17 @@ import { GoldenTick } from '../components/GoldenTick';
 import { motion, AnimatePresence } from 'motion/react';
 import { HoneypotField, useSpamGuard } from '../utils/spamProtection';
 import { usePageSeo } from '../utils/seo';
+import { usePageVisible } from '../utils/usePerformance';
+import { OptimizedImage } from '../components/OptimizedImage';
+import { MarketplaceGridSkeleton } from '../components/Skeletons';
+
+const BuyerHome = lazy(() => import('./BuyerHome').then((m) => ({ default: m.BuyerHome })));
+const SellerDashboard = lazy(() =>
+  import('./SellerDashboard').then((m) => ({ default: m.SellerDashboard }))
+);
+const ProfileModal = lazy(() =>
+  import('../components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
+);
 
 export const MarketplaceLayout = () => {
   const { user, mode, setMode, logout } = useAuth();
@@ -44,30 +52,45 @@ export const MarketplaceLayout = () => {
   const [hireDetails, setHireDetails] = useState({ name: '', phone: '', address: '', startDate: '' });
   const [hireError, setHireError] = useState('');
 
+  const isVisible = usePageVisible();
+
+  const fetchNotifs = useCallback(async () => {
+    if (!user) return;
+    const data = await backend.getUserNotifications(user.id);
+    setNotifications(data);
+  }, [user]);
+
   useEffect(() => {
     if (!user) return;
-    const fetchNotifs = async () => {
-      const data = await backend.getUserNotifications(user.id);
-      setNotifications(data);
-    };
     fetchNotifs();
-    const interval = setInterval(fetchNotifs, 3000);
+    if (!isVisible) return;
+    const interval = setInterval(fetchNotifs, 15000);
     return () => clearInterval(interval);
-  }, [user]);
+  }, [user, isVisible, fetchNotifs]);
 
   if (!user) return null;
 
   const unreadCount = notifications.filter(n => !n.isRead).length;
 
   const handleNotificationClick = async (notifId: string) => {
-    await backend.markNotificationRead(notifId);
+    const prevNotifs = notifications;
     setNotifications(prev => prev.map(n => n.id === notifId ? { ...n, isRead: true } : n));
+    try {
+      await backend.markNotificationRead(notifId);
+    } catch {
+      setNotifications(prevNotifs);
+    }
   };
 
   const handleRejectHire = async (e: React.MouseEvent, n: AppNotification) => {
     e.stopPropagation();
-    await backend.deleteNotification(n.id);
+    const prevNotifs = notifications;
     setNotifications(prev => prev.filter(notif => notif.id !== n.id));
+    try {
+      await backend.deleteNotification(n.id);
+    } catch {
+      setNotifications(prevNotifs);
+    }
   };
 
   const handleAcceptHire = async (e: React.MouseEvent, n: AppNotification) => {
@@ -122,16 +145,17 @@ export const MarketplaceLayout = () => {
           <div className="flex items-center gap-1.5 sm:gap-8 shrink-0">
              <motion.div whileHover={{ scale: 1.05 }} whileTap={{ scale: 0.95 }} className="flex items-center gap-1.5 sm:gap-3 cursor-pointer shrink-0" onClick={() => navigate('/marketplace')}>
               <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-coffee flex items-center justify-center shadow-md overflow-hidden relative shrink-0">
-                 <img 
-                   src="/icon.png" 
-                   alt="App Logo"
+                 <OptimizedImage
+                   src="/app-icon.webp"
+                   webpSrc="/app-icon.webp"
+                   avifSrc="/app-icon.avif"
+                   priority
+                   fallbackName="Repara"
+                   alt="Repara Logo"
                    className="w-full h-full object-cover"
-                   onError={(e) => {
-                     e.currentTarget.style.display = 'none';
-                     e.currentTarget.nextElementSibling?.classList.remove('hidden');
-                   }}
+                   width={32}
+                   height={32}
                  />
-                 <span className="hidden text-cream font-display font-bold text-sm sm:text-lg">R</span>
               </div>
               <span className="font-display font-bold text-lg sm:text-xl tracking-tight text-coffee hidden md:block">
                 Repara<span className="font-light">App</span>
@@ -274,10 +298,14 @@ export const MarketplaceLayout = () => {
                 aria-label="Profile settings"
               >
                 <div className="w-6 h-6 sm:w-8 sm:h-8 rounded-full border border-coffee/30 p-0.5 relative shrink-0 bg-white">
-                  <img 
-                    src={user.profilePic || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.username || 'User')}&background=5C3A24&color=FAF3E7`} 
-                    alt="Avatar" 
-                    className="w-full h-full rounded-full object-cover" 
+                  <OptimizedImage
+                    src={user.profilePic}
+                    fallbackName={user.username || 'User'}
+                    priority
+                    alt="Avatar"
+                    className="w-full h-full rounded-full object-cover"
+                    width={32}
+                    height={32}
                   />
                   {Boolean(user.isVerified || user.verificationLabel === 'verified') && (
                     <span className="absolute -bottom-1 -right-1 filter drop-shadow">
@@ -324,14 +352,20 @@ export const MarketplaceLayout = () => {
              transition={{ duration: 0.3 }}
              className="h-full"
           >
-            {mode === 'buyer' ? <BuyerHome /> : <SellerDashboard />}
+            <Suspense fallback={<div className="max-w-7xl mx-auto p-6"><MarketplaceGridSkeleton /></div>}>
+              {mode === 'buyer' ? <BuyerHome /> : <SellerDashboard />}
+            </Suspense>
           </motion.div>
         </AnimatePresence>
       </main>
 
       {/* Modals */}
       <AnimatePresence>
-        {profileOpen && <ProfileModal onClose={() => setProfileOpen(false)} />}
+        {profileOpen && (
+          <Suspense fallback={null}>
+            <ProfileModal onClose={() => setProfileOpen(false)} />
+          </Suspense>
+        )}
       </AnimatePresence>
 
       {/* Hire Accept Modal */}

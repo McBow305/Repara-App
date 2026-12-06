@@ -89,7 +89,7 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
         description_en: descEn,
         description_fr: descFr,
         price: Number(price) || 0,
-        mediaUrl: coverImage?.url || 'https://images.unsplash.com/photo-1542013936693-884638332954?auto=format&fit=crop&q=80&w=1000',
+        mediaUrl: coverImage?.url || 'https://images.unsplash.com/photo-1542013936693-884638332954?auto=format&fm=webp&fit=crop&q=78&w=960',
         mediaType: coverImage?.type || 'image',
         size: existingGig?.size || 10,
       };
@@ -124,7 +124,7 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
     // Simulate AI generation delay
     setTimeout(() => {
       // In a real app we'd call an image generation API. We simulate using a placeholder.
-      setCoverImage({ url: `https://images.unsplash.com/photo-1581092921461-eab62e97a780?q=80&w=2070&auto=format&fit=crop`, type: 'image' });
+      setCoverImage({ url: `https://images.unsplash.com/photo-1581092921461-eab62e97a780?q=78&w=1200&fm=webp&auto=format&fit=crop`, type: 'image' });
       setAiGenerating(false);
     }, 2000);
   };
@@ -175,7 +175,8 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
           canvas.height = height;
           const ctx = canvas.getContext('2d');
           ctx?.drawImage(video, 0, 0, width, height);
-          const thumbUrl = canvas.toDataURL('image/jpeg', 0.70);
+          const webpThumb = canvas.toDataURL('image/webp', 0.78);
+          const thumbUrl = webpThumb.startsWith('data:image/webp') ? webpThumb : canvas.toDataURL('image/jpeg', 0.75);
 
           if (file.size <= 450 * 1024) {
             const reader = new FileReader();
@@ -223,7 +224,8 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
           canvas.height = height;
           const ctx = canvas.getContext('2d');
           ctx?.drawImage(img, 0, 0, width, height);
-          setCoverImage({ url: canvas.toDataURL('image/jpeg', 0.70), type: 'image' });
+          const webpUrl = canvas.toDataURL('image/webp', 0.78);
+          setCoverImage({ url: webpUrl.startsWith('data:image/webp') ? webpUrl : canvas.toDataURL('image/jpeg', 0.72), type: 'image' });
         };
         img.onerror = () => {
           setFileError(locale === 'en' ? 'Could not load image.' : 'Impossible de charger l\'image.');

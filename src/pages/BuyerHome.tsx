@@ -1,29 +1,130 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, Suspense, lazy } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { backend } from '../services/backend';
 import { ServiceGig, User, Order } from '../services/types';
-import { Search, MapPin, Star, Verified, CheckCircle, Clock, X, Settings } from 'lucide-react';
+import { MapPin, Star, Verified, CheckCircle, Clock, X, Settings } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { SmartDiagnoseSearch } from '../components/SmartDiagnoseSearch';
-import { RatingModal } from '../components/RatingModal';
-import { ActivityLogModal } from '../components/ActivityLogModal';
-import { ServiceReviewsDisplay } from '../components/ServiceReviewsDisplay';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
-import { ProfileModal } from '../components/ProfileModal';
 import { getLocalizedGig } from '../services/gigTranslator';
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
 import { useNavigate } from 'react-router-dom';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
+import { useDebouncedValue, usePageVisible } from '../utils/usePerformance';
+import { OptimizedImage } from '../components/OptimizedImage';
+import { MarketplaceGridSkeleton } from '../components/Skeletons';
+
+const RatingModal = lazy(() =>
+  import('../components/RatingModal').then((m) => ({ default: m.RatingModal }))
+);
+const ActivityLogModal = lazy(() =>
+  import('../components/ActivityLogModal').then((m) => ({ default: m.ActivityLogModal }))
+);
+const ServiceReviewsDisplay = lazy(() =>
+  import('../components/ServiceReviewsDisplay').then((m) => ({ default: m.ServiceReviewsDisplay }))
+);
+const ProfileModal = lazy(() =>
+  import('../components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
+);
+
+interface GigCardProps {
+  gig: ServiceGig;
+  seller?: Partial<User>;
+  locale: 'en' | 'fr';
+  onSelectSeller: (sellerId: string) => void;
+}
+
+const GigCard = React.memo(({ gig, seller, locale, onSelectSeller }: GigCardProps) => {
+  const localized = getLocalizedGig(gig, locale);
+  const sellerName = seller?.username || seller?.companyName || 'Repara Pro';
+  return (
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.95 }}
+      whileHover={{ y: -4, transition: { duration: 0.25, ease: 'easeOut' } }}
+      className="bg-white rounded-2xl overflow-hidden border border-coffee/10 hover:shadow-[0_12px_40px_rgba(75,48,39,0.1)] transition-shadow group flex flex-col"
+    >
+      <div className="relative h-48 overflow-hidden bg-coffee/5">
+        <OptimizedImage
+          src={gig.mediaUrl}
+          alt={localized.title}
+          fallbackName={localized.title}
+          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+        />
+        <div className="absolute top-3 right-3 bg-white/90 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-bold text-coffee flex items-center gap-1 shadow-sm">
+          {gig.price.toLocaleString()} FCFA
+        </div>
+      </div>
+      <div className="p-5 flex-1 flex flex-col">
+        <div
+          onClick={() => onSelectSeller(gig.sellerId)}
+          className="flex items-center gap-3 mb-3 cursor-pointer group/seller"
+          title={locale === 'en' ? 'View specialist profile & reviews' : 'Voir le profil & les avis du spécialiste'}
+        >
+          <div className="relative">
+            <OptimizedImage
+              src={seller?.profilePic}
+              fallbackName={sellerName}
+              alt={sellerName}
+              className="w-8 h-8 rounded-full object-cover group-hover/seller:ring-2 group-hover/seller:ring-gold transition-all"
+              width={32}
+              height={32}
+            />
+            {Boolean(seller?.isVerified || seller?.verificationLabel === 'verified') && (
+              <span className="absolute -bottom-1 -right-1 filter drop-shadow">
+                <GoldenTick size={14} />
+              </span>
+            )}
+          </div>
+          <div>
+            <p className="text-sm font-semibold leading-tight text-coffee group-hover/seller:text-gold transition-colors flex items-center gap-1">
+              {sellerName}
+              {Boolean(seller?.isVerified || seller?.verificationLabel === 'verified') && <GoldenTick size={13} />}
+            </p>
+            <p className="text-xs text-coffee/60 flex items-center gap-1">
+              <MapPin size={10} /> {seller?.hqLocation || 'Douala'}
+            </p>
+          </div>
+        </div>
+
+        <h4 className="font-medium text-coffee mb-2 line-clamp-2">{localized.title}</h4>
+
+        <div className="mt-auto pt-4 border-t border-coffee/5 flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1 text-gold">
+              <Star size={14} className="fill-gold" />
+              <span className="text-sm font-bold text-coffee">4.8</span>
+              <span className="text-xs text-coffee/50">(42)</span>
+            </div>
+            <span className="font-bold text-coffee">{gig.price.toLocaleString()} FCFA</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectSeller(gig.sellerId)}
+            className="w-full py-3 bg-gold text-coffee-dark font-bold text-sm rounded-xl hover:bg-yellow-400 shadow-[0_0_15px_rgba(255,215,0,0.3)] transition-colors cursor-pointer"
+          >
+            {locale === 'en' ? 'Hire Now' : 'Engager maintenant'}
+          </button>
+        </div>
+      </div>
+    </motion.div>
+  );
+});
 
 export const BuyerHome = () => {
   const { user } = useAuth();
   const { t, locale } = useLanguage();
   const navigate = useNavigate();
-  const [gigs, setGigs] = useState<ServiceGig[]>([]);
+  const [gigs, setGigs] = useState<ServiceGig[]>(() => backend.getSsrInitialGigs());
+  const [gigsPage, setGigsPage] = useState(1);
+  const [gigsHasMore, setGigsHasMore] = useState(false);
+  const [loadingMoreGigs, setLoadingMoreGigs] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => backend.getSsrInitialGigs().length === 0);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
@@ -40,6 +141,7 @@ export const BuyerHome = () => {
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
   const [searchCategory, setSearchCategory] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
@@ -50,68 +152,70 @@ export const BuyerHome = () => {
 
   const [hireError, setHireError] = useState('');
   const hireSpam = useSpamGuard({ minDwellMs: 300, cooldownMs: 1200 });
+  const isVisible = usePageVisible();
 
   const usersById = useMemo(() => new Map(users.map(u => [u.id, u])), [users]);
 
-  const getSellerInfo = (sellerId: string, joinedSeller?: ServiceGig['seller']) => {
+  const getSellerInfo = useCallback((sellerId: string, joinedSeller?: ServiceGig['seller']) => {
     if (user && user.id === sellerId) return user;
     return joinedSeller || usersById.get(sellerId);
-  };
+  }, [user, usersById]);
+
+  const fetchMarketplace = useCallback(async () => {
+    try {
+      const [gRes, uRes, oRes] = await Promise.all([
+        backend.getGigsPage(1, 24),
+        backend.getUsersPage(1, 50),
+        user ? backend.getOrdersPage(user.id, 1, 25) : Promise.resolve(null),
+      ]);
+      setGigs(gRes.items);
+      setGigsPage(1);
+      setGigsHasMore(gRes.hasMore);
+      setUsers(uRes.items);
+      if (oRes && user) {
+        setOrders(oRes.items.filter(x => x.buyerId === user.id).reverse());
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => {
-    const fetchMarketplace = async () => {
-      const g = await backend.getGigs();
-      const u = await backend.getUsers();
-      if(user) {
-        const o = await backend.getOrdersByUser(user.id);
-        setOrders(o.filter(x => x.buyerId === user.id).reverse());
-      }
-      setGigs(g);
-      setUsers(u);
-      setLoading(false);
-    };
     fetchMarketplace();
+  }, [fetchMarketplace]);
 
+  useEffect(() => {
+    if (!isVisible) return;
     const interval = setInterval(async () => {
       try {
-        const freshUsers = await backend.getUsers();
-        setUsers(prev => {
-          if (JSON.stringify(prev) !== JSON.stringify(freshUsers)) return freshUsers;
-          return prev;
-        });
+        const [uRes, oRes] = await Promise.all([
+          backend.getUsersPage(1, 50),
+          user ? backend.getOrdersPage(user.id, 1, 25) : Promise.resolve(null),
+        ]);
+        setUsers(uRes.items);
+        if (oRes && user) {
+          const filtered = oRes.items.filter(x => x.buyerId === user.id).reverse();
+          setOrders(filtered);
+        }
       } catch {
         // ignore
       }
-
-      if(user) {
-        const o = await backend.getOrdersByUser(user.id);
-        const filtered = o.filter(x => x.buyerId === user.id).reverse();
-        setOrders(prev => {
-          if (prev.length !== filtered.length) return filtered;
-          for (let i = 0; i < prev.length; i++) {
-            if (prev[i].status !== filtered[i].status) return filtered;
-          }
-          return prev;
-        });
-      }
-    }, 20000);
+    }, 30000);
 
     const onProfileChanged = async () => {
       try {
-        const u = await backend.getUsers();
-        setUsers(u);
-      } catch {
-        // ignore
-      }
+        const uRes = await backend.getUsersPage(1, 50);
+        setUsers(uRes.items);
+      } catch {}
     };
 
     const onGigsChanged = async () => {
       try {
-        const g = await backend.getGigs();
-        setGigs(g);
-      } catch {
-        // ignore
-      }
+        const gRes = await backend.getGigsPage(1, 24);
+        setGigs(gRes.items);
+        setGigsPage(1);
+        setGigsHasMore(gRes.hasMore);
+      } catch {}
     };
 
     window.addEventListener('repara_verification_changed', onProfileChanged);
@@ -124,20 +228,41 @@ export const BuyerHome = () => {
       window.removeEventListener('repara_profile_updated', onProfileChanged);
       window.removeEventListener('repara_gigs_updated', onGigsChanged);
     };
-  }, [user]);
+  }, [user, isVisible]);
+
+  const handleLoadMoreGigs = async () => {
+    if (loadingMoreGigs || !gigsHasMore) return;
+    setLoadingMoreGigs(true);
+    try {
+      const nextPage = gigsPage + 1;
+      const gRes = await backend.getGigsPage(nextPage, 24);
+      setGigs((prev) => [...prev, ...gRes.items]);
+      setGigsPage(nextPage);
+      setGigsHasMore(gRes.hasMore);
+    } finally {
+      setLoadingMoreGigs(false);
+    }
+  };
 
   const handleWorkCompleted = (orderId: string) => {
     setCompleteOrderConfirm(orderId);
   };
 
   const executeWorkCompleted = async () => {
-    if(!completeOrderConfirm) return;
-    await backend.updateOrderStatus(completeOrderConfirm, { status: 'completed', isBuyerConfirmed: true });
-    setOrders(orders.map(o => o.id === completeOrderConfirm ? { ...o, status: 'completed', isBuyerConfirmed: true } : o));
-    
-    setRatingOrderId(completeOrderConfirm);
-    setRatingModalOpen(true);
+    if (!completeOrderConfirm) return;
+    const targetId = completeOrderConfirm;
+    const prevOrders = orders;
+    // Optimistic UI update before server responds
+    setOrders(prev => prev.map(o => o.id === targetId ? { ...o, status: 'completed', isBuyerConfirmed: true } : o));
     setCompleteOrderConfirm(null);
+    setRatingOrderId(targetId);
+    setRatingModalOpen(true);
+
+    try {
+      await backend.updateOrderStatus(targetId, { status: 'completed', isBuyerConfirmed: true });
+    } catch {
+      setOrders(prevOrders);
+    }
   };
 
   const handleHireService = (gig: ServiceGig) => {
@@ -153,7 +278,7 @@ export const BuyerHome = () => {
   const executeHireService = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const gig = hireConfirmGig;
-    if(!gig || !user) return;
+    if (!gig || !user) return;
 
     const spamCheck = hireSpam.validateBeforeSubmit([gig.title_en], locale as 'en' | 'fr');
     if (!spamCheck.ok) {
@@ -162,67 +287,85 @@ export const BuyerHome = () => {
     }
     
     setHireConfirmGig(null);
-    
+    const optimisticOrderId = `temp_${Date.now()}`;
+    const expectedDelivery = new Date();
+    expectedDelivery.setDate(expectedDelivery.getDate() + 2);
+
+    const optimisticOrder: Order = {
+      id: optimisticOrderId,
+      buyerId: user.id,
+      sellerId: gig.sellerId,
+      gigId: gig.id,
+      gigTitleEn: gig.title_en,
+      gigTitleFr: gig.title_fr,
+      gigMediaUrl: gig.mediaUrl,
+      status: 'pending',
+      expectedDeliveryTime: expectedDelivery.toISOString(),
+      createdAt: new Date().toISOString(),
+      isBuyerConfirmed: false,
+      price: gig.price,
+    };
+
+    // Optimistic UI insertion immediately before server confirmation
+    setOrders(prev => [optimisticOrder, ...prev]);
+
     const ordersEl = document.getElementById('my-orders-table');
     if (ordersEl) {
-        const rect = ordersEl.getBoundingClientRect();
-        setAnimationTarget({ x: rect.left, y: rect.top, w: rect.width, h: rect.height });
+      const rect = ordersEl.getBoundingClientRect();
+      setAnimationTarget({ x: rect.left, y: rect.top, w: rect.width, h: rect.height });
     } else {
-        setAnimationTarget({ x: window.innerWidth / 2, y: window.innerHeight / 2, w: 0, h: 0 });
+      setAnimationTarget({ x: window.innerWidth / 2, y: window.innerHeight / 2, w: 0, h: 0 });
     }
     
     setAnimatingGig(gig);
     setSelectedSellerId(null);
-    
-    setTimeout(async () => {
-      try {
-        const expectedDelivery = new Date();
-        expectedDelivery.setDate(expectedDelivery.getDate() + 2);
-        
-        const newOrder = await backend.createOrder(
-          user.id,
-          gig.sellerId,
-          gig.id,
-          expectedDelivery.toISOString(),
-          'pending',
-          'basic',
-          gig.price,
-          spamCheck.spamMeta
-        );
-        
-        const buyerName = user.username || user.companyName;
-        
-        await backend.triggerNotification(
-          gig.sellerId,
-          'hire_request',
-          `New Hire Request: ${buyerName} wants to hire your service "${gig.title_en}".`,
-          `Nouvelle demande: ${buyerName} souhaite vous engager pour "${gig.title_fr}".`,
-          { 
-            orderId: newOrder.id, 
-            gigId: gig.id, 
-            buyerId: user.id,
-            buyerName: buyerName 
-          },
-          spamCheck.spamMeta
-        );
-        
-        setOrders(prev => [newOrder, ...prev]);
-      } finally {
-        setAnimatingGig(null);
-      }
-    }, 1200);
+
+    try {
+      const newOrder = await backend.createOrder(
+        user.id,
+        gig.sellerId,
+        gig.id,
+        expectedDelivery.toISOString(),
+        'pending',
+        'basic',
+        gig.price,
+        spamCheck.spamMeta
+      );
+
+      setOrders(prev => prev.map(o => (o.id === optimisticOrderId ? newOrder : o)));
+      const buyerName = user.username || user.companyName;
+
+      void backend.triggerNotification(
+        gig.sellerId,
+        'hire_request',
+        `New Hire Request: ${buyerName} wants to hire your service "${gig.title_en}".`,
+        `Nouvelle demande: ${buyerName} souhaite vous engager pour "${gig.title_fr}".`,
+        { 
+          orderId: newOrder.id, 
+          gigId: gig.id, 
+          buyerId: user.id,
+          buyerName: buyerName 
+        },
+        spamCheck.spamMeta
+      );
+    } catch (err: any) {
+      setOrders(prev => prev.filter(o => o.id !== optimisticOrderId));
+      setHireError(err?.message || 'Unable to place order');
+    } finally {
+      setTimeout(() => setAnimatingGig(null), 900);
+    }
   };
 
-  const toggleCategory = (cat: string) => {
+  const toggleCategory = useCallback((cat: string) => {
     setSelectedCategories(prev => 
       prev.includes(cat) ? prev.filter(c => c !== cat) : [...prev, cat]
     );
-  };
+  }, []);
 
-  const handleSearch = (query: string, aiCategory?: string) => {
+  const handleSearch = useCallback((query: string, aiCategory?: string) => {
     setSearchQuery(query.toLowerCase());
-    if (aiCategory) setSearchCategory(aiCategory.toLowerCase());
-  };
+    if (aiCategory !== undefined) setSearchCategory(aiCategory.toLowerCase());
+  }, []);
 
   const filteredAndSortedGigs = useMemo(() => {
     return gigs.filter(gig => {
@@ -234,7 +377,7 @@ export const BuyerHome = () => {
         if (!selectedCategories.includes(enCat)) return false;
       }
 
-      const q = searchQuery.toLowerCase();
+      const q = debouncedSearchQuery.toLowerCase();
       if (q) {
         const matchesTitle = gig.title_en.toLowerCase().includes(q) || gig.title_fr.toLowerCase().includes(q);
         const matchesCategory = gig.category_en.toLowerCase().includes(q) || gig.category_fr.toLowerCase().includes(q);
@@ -278,7 +421,7 @@ export const BuyerHome = () => {
       if (!isVerifiedA && isVerifiedB) return 1;
       return 0;
     });
-  }, [gigs, usersById, user, verifiedOnly, selectedCategories, selectedRegion, searchQuery, searchCategory]);
+  }, [gigs, getSellerInfo, verifiedOnly, selectedCategories, selectedRegion, debouncedSearchQuery, searchCategory]);
 
 
   return (
@@ -296,10 +439,13 @@ export const BuyerHome = () => {
           <div className="bg-white rounded-2xl p-4 shadow-[0_4px_20px_rgba(75,48,39,0.05)] border border-coffee/5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 overflow-hidden">
               <div className="relative w-11 h-11 rounded-full border-2 border-coffee p-0.5 shrink-0 bg-cream-alt">
-                <img 
-                  src={user.profilePic || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.username)}&background=5C3A24&color=FAF3E7`} 
-                  alt="Avatar" 
-                  className="w-full h-full rounded-full object-cover" 
+                <OptimizedImage
+                  src={user.profilePic}
+                  fallbackName={user.username}
+                  alt="Avatar"
+                  className="w-full h-full rounded-full object-cover"
+                  width={44}
+                  height={44}
                 />
                 {Boolean(user.isVerified || user.verificationLabel === 'verified') && (
                   <span className="absolute -bottom-1 -right-1 filter drop-shadow">
@@ -488,114 +634,41 @@ export const BuyerHome = () => {
         </div>
 
         {/* Gigs Grid */}
-        <motion.div 
-          initial="hidden" animate="show"
-          variants={{ show: { transition: { staggerChildren: 0.1 } } }}
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6"
-        >
-          {loading ? (
-            Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="bg-white rounded-2xl overflow-hidden border border-coffee/10 animate-pulse flex flex-col">
-                <div className="h-48 bg-coffee/10 w-full"></div>
-                <div className="p-5 space-y-4">
-                  <div className="flex gap-3 items-center">
-                    <div className="w-8 h-8 rounded-full bg-coffee/10"></div>
-                    <div className="h-4 w-24 bg-coffee/10 rounded-full"></div>
-                  </div>
-                  <div className="h-6 w-3/4 bg-coffee/10 rounded"></div>
-                  <div className="space-y-2 pt-2">
-                    <div className="h-4 w-1/2 bg-coffee/10 rounded"></div>
-                  </div>
-                  <div className="pt-4 border-t border-coffee/5 mt-auto flex justify-between">
-                    <div className="h-8 w-24 bg-coffee/10 rounded-lg"></div>
-                    <div className="h-8 w-32 bg-coffee/10 rounded-lg"></div>
-                  </div>
-                </div>
-              </div>
-            ))
-          ) : filteredAndSortedGigs.length === 0 ? (
-            <div className="col-span-full py-12 text-center text-coffee/50">
-              {locale === 'en' ? 'No specialists found. Try another search.' : 'Aucun spécialiste trouvé. Essayez une autre recherche.'}
+        {loading ? (
+          <MarketplaceGridSkeleton count={6} />
+        ) : filteredAndSortedGigs.length === 0 ? (
+          <div className="py-12 text-center text-coffee/50 bg-white rounded-2xl border border-coffee/10">
+            {locale === 'en' ? 'No specialists found. Try another search.' : 'Aucun spécialiste trouvé. Essayez une autre recherche.'}
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+              {filteredAndSortedGigs.map(gig => (
+                <GigCard
+                  key={gig.id}
+                  gig={gig}
+                  seller={getSellerInfo(gig.sellerId, gig.seller)}
+                  locale={locale as 'en' | 'fr'}
+                  onSelectSeller={setSelectedSellerId}
+                />
+              ))}
             </div>
-          ) : (
-          <AnimatePresence>
-          {filteredAndSortedGigs.map(gig => {
-            const seller = getSellerInfo(gig.sellerId, gig.seller);
-            const localized = getLocalizedGig(gig, locale);
-            return (
-              <motion.div 
-                layout
-                initial={{ opacity: 0, y: 20 }} 
-                animate={{ opacity: 1, y: 0 }} 
-                exit={{ opacity: 0, scale: 0.9 }}
-                whileHover={{ y: -4, transition: { duration: 0.3, ease: "easeOut" } }}
-                key={gig.id} 
-                className="bg-white rounded-2xl overflow-hidden border border-coffee/10 hover:shadow-[0_12px_40px_rgba(75,48,39,0.1)] transition-shadow group flex flex-col"
-              >
-                <div className="relative h-48 overflow-hidden bg-coffee/5">
-                  <motion.img 
-                    whileHover={{ scale: 1.05 }} transition={{ duration: 0.4 }}
-                    src={gig.mediaUrl} alt={localized.title} className="w-full h-full object-cover" 
-                  />
-                  <div className="absolute top-3 right-3 bg-white/90 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-bold text-coffee flex items-center gap-1 shadow-sm">
-                    {gig.price.toLocaleString()} FCFA
-                  </div>
-                </div>
-                <div className="p-5 flex-1 flex flex-col">
-                  {/* Seller Info */}
-                  <div 
-                    onClick={() => setSelectedSellerId(gig.sellerId)}
-                    className="flex items-center gap-3 mb-3 cursor-pointer group/seller"
-                    title={locale === 'en' ? 'View specialist profile & reviews' : 'Voir le profil & les avis du spécialiste'}
-                  >
-                    <div className="relative">
-                       <img src={seller?.profilePic || 'https://via.placeholder.com/40'} alt="Seller" className="w-8 h-8 rounded-full object-cover group-hover/seller:ring-2 group-hover/seller:ring-gold transition-all" />
-                       {Boolean(seller?.isVerified || seller?.verificationLabel === 'verified') && (
-                          <span className="absolute -bottom-1 -right-1 filter drop-shadow">
-                            <GoldenTick size={14} />
-                          </span>
-                       )}
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold leading-tight text-coffee group-hover/seller:text-gold transition-colors flex items-center gap-1">
-                        {seller?.username}
-                        {Boolean(seller?.isVerified || seller?.verificationLabel === 'verified') && <GoldenTick size={13} />}
-                      </p>
-                      <p className="text-xs text-coffee/60 flex items-center gap-1">
-                        <MapPin size={10} /> {seller?.hqLocation || 'Douala'}
-                      </p>
-                    </div>
-                  </div>
-                  
-                  {/* Gig Info */}
-                  <h4 className="font-medium text-coffee mb-2 line-clamp-2">
-                    {localized.title}
-                  </h4>
-                  
-                  <div className="mt-auto pt-4 border-t border-coffee/5 flex flex-col gap-3">
-                     <div className="flex items-center justify-between">
-                       <div className="flex items-center gap-1 text-gold">
-                         <Star size={14} className="fill-gold" />
-                         <span className="text-sm font-bold text-coffee">4.8</span>
-                         <span className="text-xs text-coffee/50">(42)</span>
-                       </div>
-                       <span className="font-bold text-coffee">{gig.price.toLocaleString()} FCFA</span>
-                     </div>
-                     <motion.button 
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => setSelectedSellerId(gig.sellerId)} 
-                        className="w-full py-3 bg-gold text-coffee-dark font-bold text-sm rounded-xl hover:bg-yellow-400 shadow-[0_0_15px_rgba(255,215,0,0.3)] transition-colors"
-                     >
-                        {locale === 'en' ? 'Hire Now' : 'Engager maintenant'}
-                     </motion.button>
-                  </div>
-                </div>
-              </motion.div>
-            );
-          })}
-          </AnimatePresence>
-          )}
-        </motion.div>
+            {gigsHasMore && (
+              <div className="mt-8 text-center">
+                <button
+                  type="button"
+                  onClick={handleLoadMoreGigs}
+                  disabled={loadingMoreGigs}
+                  className="px-6 py-3 bg-white hover:bg-cream text-coffee border border-coffee/15 font-bold text-sm rounded-xl shadow-sm transition-colors disabled:opacity-50"
+                >
+                  {loadingMoreGigs
+                    ? locale === 'en' ? 'Loading more services...' : 'Chargement...'
+                    : locale === 'en' ? 'Load More Specialists' : 'Charger plus de services'}
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       <AnimatePresence>
@@ -621,14 +694,25 @@ export const BuyerHome = () => {
               </button>
               
               <div className="h-36 sm:h-48 relative shrink-0">
-                <img src="https://images.unsplash.com/photo-1542013936693-884638332954?auto=format&fit=crop&q=80&w=1000" alt="Cover" className="w-full h-full object-cover" />
+                <OptimizedImage
+                  src="https://images.unsplash.com/photo-1542013936693-884638332954?auto=format&fit=crop&fm=webp&q=78&w=1000"
+                  alt="Cover"
+                  className="w-full h-full object-cover"
+                />
                 <div className="absolute inset-0 bg-gradient-to-t from-coffee-dark/90 via-coffee-dark/40 to-transparent"></div>
               </div>
 
               <div className="p-4 sm:p-8 overflow-y-auto w-full relative">
                  <div className="-mt-14 sm:-mt-20 flex flex-col items-start mb-6 sm:mb-8 relative z-10">
                    <div className="relative mb-3 sm:mb-4">
-                     <img src={seller?.profilePic || 'https://via.placeholder.com/120'} alt="Seller" className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border-4 border-cream shadow-md" />
+                     <OptimizedImage
+                       src={seller?.profilePic}
+                       fallbackName={seller?.username || seller?.companyName || 'Specialist'}
+                       alt="Seller"
+                       className="w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover border-4 border-cream shadow-md"
+                       width={96}
+                       height={96}
+                     />
                      {Boolean(seller?.isVerified || seller?.verificationLabel === 'verified') && (
                        <span className="absolute -bottom-1 -right-1 filter drop-shadow">
                          <GoldenTick size={22} title="Golden Tick Verified Specialist" />
@@ -661,7 +745,7 @@ export const BuyerHome = () => {
                  <div className="space-y-4">
                    {sellerServices.map(gig => (
                      <div key={gig.id} className="bg-white rounded-2xl flex flex-col sm:flex-row overflow-hidden border border-coffee/10 shadow-sm transition-all hover:shadow-md">
-                        <img src={gig.mediaUrl} alt={gig.title_en} className="w-full sm:w-48 h-32 object-cover shrink-0" />
+                        <OptimizedImage src={gig.mediaUrl} fallbackName={gig.title_en} alt={gig.title_en} className="w-full sm:w-48 h-32 object-cover shrink-0" />
                         <div className="p-5 flex flex-col flex-1 justify-between">
                             <div>
                               <div className="flex justify-between items-start mb-2">
@@ -697,11 +781,13 @@ export const BuyerHome = () => {
 
                  {/* Verified Client Reviews & Ratings Section */}
                  <div className="mt-10 pt-8 border-t border-coffee/10">
-                   <ServiceReviewsDisplay
-                     providerId={selectedSellerId}
-                     providerName={seller?.username || seller?.companyName || 'Specialist'}
-                     providerPic={seller?.profilePic}
-                   />
+                   <Suspense fallback={null}>
+                     <ServiceReviewsDisplay
+                       providerId={selectedSellerId}
+                       providerName={seller?.username || seller?.companyName || 'Specialist'}
+                       providerPic={seller?.profilePic}
+                     />
+                   </Suspense>
                  </div>
               </div>
             </motion.div>
@@ -711,24 +797,28 @@ export const BuyerHome = () => {
       </AnimatePresence>
 
       {ratingModalOpen && (
-        <RatingModal 
-          onClose={() => {
-            setRatingModalOpen(false);
-            setRatingOrderId(null);
-          }} 
-          onSubmit={(_rating, _review) => {
-            setRatingModalOpen(false);
-            setRatingOrderId(null);
-          }} 
-        />
+        <Suspense fallback={null}>
+          <RatingModal 
+            onClose={() => {
+              setRatingModalOpen(false);
+              setRatingOrderId(null);
+            }} 
+            onSubmit={(_rating, _review) => {
+              setRatingModalOpen(false);
+              setRatingOrderId(null);
+            }} 
+          />
+        </Suspense>
       )}
 
       {/* Modals */}
       {activityOrder && (
-        <ActivityLogModal 
-          order={activityOrder} 
-          onClose={() => setActivityOrder(null)} 
-        />
+        <Suspense fallback={null}>
+          <ActivityLogModal 
+            order={activityOrder} 
+            onClose={() => setActivityOrder(null)} 
+          />
+        </Suspense>
       )}
 
       {authConfirmOpen && (
@@ -876,7 +966,9 @@ export const BuyerHome = () => {
       </AnimatePresence>
 
       {profileModalOpen && (
-        <ProfileModal onClose={() => setProfileModalOpen(false)} />
+        <Suspense fallback={null}>
+          <ProfileModal onClose={() => setProfileModalOpen(false)} />
+        </Suspense>
       )}
     </motion.div>
   );

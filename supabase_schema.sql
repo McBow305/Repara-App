@@ -271,21 +271,34 @@ CREATE TABLE public.shared_folders (
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW())
 );
 
--- 5. PERFORMANCE INDEXES
+-- 5. PERFORMANCE INDEXES (Composite, Case-Insensitive & Covering Sort Indexes)
 CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles(role);
 CREATE INDEX IF NOT EXISTS idx_profiles_is_verified ON public.profiles(is_verified);
+CREATE INDEX IF NOT EXISTS idx_profiles_role_verified_created ON public.profiles(role, is_verified, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_profiles_email_lower ON public.profiles(LOWER(TRIM(email))) WHERE email IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_profiles_company_lower ON public.profiles(LOWER(TRIM(company_name))) WHERE company_name IS NOT NULL AND company_name != '';
 CREATE INDEX IF NOT EXISTS idx_gigs_seller_id ON public.gigs(seller_id);
+CREATE INDEX IF NOT EXISTS idx_gigs_created_at ON public.gigs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gigs_seller_created ON public.gigs(seller_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gigs_type_price ON public.gigs(gig_type, price);
 CREATE INDEX IF NOT EXISTS idx_gigs_category_en ON public.gigs(category_en);
 CREATE INDEX IF NOT EXISTS idx_gigs_category_fr ON public.gigs(category_fr);
 CREATE INDEX IF NOT EXISTS idx_orders_buyer_id ON public.orders(buyer_id);
 CREATE INDEX IF NOT EXISTS idx_orders_seller_id ON public.orders(seller_id);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders(status);
+CREATE INDEX IF NOT EXISTS idx_orders_buyer_created ON public.orders(buyer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_seller_created ON public.orders(seller_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_status_created ON public.orders(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_sender_id ON public.messages(sender_id);
 CREATE INDEX IF NOT EXISTS idx_messages_receiver_id ON public.messages(receiver_id);
 CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON public.messages(timestamp);
+CREATE INDEX IF NOT EXISTS idx_messages_receiver_read_ts ON public.messages(receiver_id, is_read, timestamp ASC);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_ts ON public.messages(sender_id, timestamp ASC);
 CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON public.notifications(user_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_is_read ON public.notifications(is_read);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read_ts ON public.notifications(user_id, is_read, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_reviews_reviewee_id ON public.reviews(reviewee_id);
+CREATE INDEX IF NOT EXISTS idx_reviews_reviewee_ts ON public.reviews(reviewee_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_shared_folders_business_id ON public.shared_folders(business_id);
 
 -- 6. ROW LEVEL SECURITY (RLS) POLICIES (Hardened)

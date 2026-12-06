@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
 import { Language } from '../services/types';
 
 interface LanguageContextType {
@@ -28,7 +28,6 @@ const translations: Record<Language, Record<string, string>> = {
     'stats.time': 'Delivered on Time',
     'member.since': 'Member since',
     'action.completed': 'Work Completed',
-    // We can add many more, using English text as fallback for keys if needed.
   },
   fr: {
     'nav.buy': 'Acheter un service',
@@ -61,19 +60,20 @@ export const LanguageProvider = ({ children }: { children: ReactNode }) => {
     }
   }, []);
 
-  const setLocale = (lang: Language) => {
+  const setLocale = useCallback((lang: Language) => {
     setLocaleState(lang);
     localStorage.setItem('repara_lang', lang);
-  };
+  }, []);
 
-  const t = (key: string): string => {
+  const t = useCallback((key: string): string => {
     const table = translations[locale] || translations['en'];
-    // Return key itself if translation not found to fail gracefully
     return table[key] || translations['en'][key] || key;
-  };
+  }, [locale]);
+
+  const contextValue = useMemo(() => ({ locale, setLocale, t }), [locale, setLocale, t]);
 
   return (
-    <LanguageContext.Provider value={{ locale, setLocale, t }}>
+    <LanguageContext.Provider value={contextValue}>
       {children}
     </LanguageContext.Provider>
   );

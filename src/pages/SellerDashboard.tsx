@@ -1,22 +1,36 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, Suspense, lazy } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { backend } from '../services/backend';
 import { Order, ServiceGig } from '../services/types';
 import { Plus, Edit2, Trash2, Clock, CheckCircle, TrendingUp, FileDown, Share2, Settings, RefreshCw } from 'lucide-react';
-import { CreateGigModal } from '../components/CreateGigModal';
-import { VerificationModal } from '../components/VerificationModal';
-import { RatingModal } from '../components/RatingModal';
-import { ServiceReviewsDisplay } from '../components/ServiceReviewsDisplay';
-import { ProfileModal } from '../components/ProfileModal';
 import { GoldenTick, GoldenTickBadge, GoldenTickCelebrationBanner } from '../components/GoldenTick';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
+import { usePageVisible } from '../utils/usePerformance';
+import { OptimizedImage } from '../components/OptimizedImage';
+import { DashboardSkeleton } from '../components/Skeletons';
+
+const CreateGigModal = lazy(() =>
+  import('../components/CreateGigModal').then((m) => ({ default: m.CreateGigModal }))
+);
+const VerificationModal = lazy(() =>
+  import('../components/VerificationModal').then((m) => ({ default: m.VerificationModal }))
+);
+const RatingModal = lazy(() =>
+  import('../components/RatingModal').then((m) => ({ default: m.RatingModal }))
+);
+const ProfileModal = lazy(() =>
+  import('../components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
+);
 
 export const SellerDashboard = () => {
   const { user } = useAuth();
   const { t, locale } = useLanguage();
   const [gigs, setGigs] = useState<ServiceGig[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersHasMore, setOrdersHasMore] = useState(false);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
   const [stats, setStats] = useState({ responseRate: 0, deliveredOnTime: 0 });
   const [loading, setLoading] = useState(true);
   const [createGigOpen, setCreateGigOpen] = useState(false);
@@ -26,35 +40,28 @@ export const SellerDashboard = () => {
   const [ratingOrderId, setRatingOrderId] = useState<string | null>(null);
   const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set());
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const isVisible = usePageVisible();
 
-  const fetchData = async () => {
-    if(!user) return;
-    const g = await backend.getGigs();
-    const o = await backend.getOrdersByUser(user.id);
-    const s = await backend.getSellerStats(user.id);
-    
-    setGigs(g.filter(x => x.sellerId === user.id));
-    setOrders(o.filter(x => x.sellerId === user.id).reverse());
-    setStats(s);
-    setLoading(false);
-  };
+  const fetchData = useCallback(async () => {
+    if (!user) return;
+    try {
+      const [gRes, oRes, s] = await Promise.all([
+        backend.getGigsPage(1, 30, { sellerId: user.id }),
+        backend.getOrdersPage(user.id, 1, 25),
+        backend.getSellerStats(user.id),
+      ]);
+      setGigs(gRes.items.filter(x => x.sellerId === user.id));
+      setOrders(oRes.items.filter(x => x.sellerId === user.id).reverse());
+      setOrdersPage(1);
+      setOrdersHasMore(oRes.hasMore);
+      setStats(s);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => {
     fetchData();
-
-    const interval = setInterval(async () => {
-      if(user) {
-        const o = await backend.getOrdersByUser(user.id);
-        const filtered = o.filter(x => x.sellerId === user.id).reverse();
-        setOrders(prev => {
-          if (prev.length !== filtered.length) return filtered;
-          for (let i = 0; i < prev.length; i++) {
-            if (prev[i].status !== filtered[i].status) return filtered;
-          }
-          return prev;
-        });
-      }
-    }, 20000);
 
     const onDataUpdated = () => {
       fetchData();
@@ -63,11 +70,34 @@ export const SellerDashboard = () => {
     window.addEventListener('repara_profile_updated', onDataUpdated);
 
     return () => {
-      clearInterval(interval);
       window.removeEventListener('repara_gigs_updated', onDataUpdated);
       window.removeEventListener('repara_profile_updated', onDataUpdated);
     };
-  }, [user]);
+  }, [fetchData]);
+
+  useEffect(() => {
+    if (!user || !isVisible) return;
+    const interval = setInterval(async () => {
+      const oRes = await backend.getOrdersPage(user.id, 1, 25);
+      const filtered = oRes.items.filter(x => x.sellerId === user.id).reverse();
+      setOrders(filtered);
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [user, isVisible]);
+
+  const handleLoadMoreOrders = async () => {
+    if (!user || loadingMoreOrders || !ordersHasMore) return;
+    setLoadingMoreOrders(true);
+    try {
+      const nextPage = ordersPage + 1;
+      const oRes = await backend.getOrdersPage(user.id, nextPage, 25);
+      setOrders((prev) => [...prev, ...oRes.items.filter(x => x.sellerId === user.id)]);
+      setOrdersPage(nextPage);
+      setOrdersHasMore(oRes.hasMore);
+    } finally {
+      setLoadingMoreOrders(false);
+    }
+  };
 
   const gigsById = useMemo(() => new Map(gigs.map(g => [g.id, g])), [gigs]);
 
@@ -100,19 +130,24 @@ export const SellerDashboard = () => {
   };
 
   const confirmDeleteGigAction = async () => {
-    if (deleteConfirmGigId) {
-      await backend.deleteGig(deleteConfirmGigId);
-      setDeleteConfirmGigId(null);
-      fetchData();
+    if (!deleteConfirmGigId) return;
+    const targetId = deleteConfirmGigId;
+    const prevGigs = gigs;
+    // Optimistic removal before server responds
+    setGigs(prev => prev.filter(g => g.id !== targetId));
+    setDeleteConfirmGigId(null);
+    try {
+      await backend.deleteGig(targetId);
+    } catch {
+      setGigs(prevGigs);
     }
   };
 
   const handleBulkMarkDelivered = async () => {
     if (selectedOrderIds.size === 0) return;
-    
     const toUpdate = orders.filter(o => selectedOrderIds.has(o.id) && (o.status === 'ongoing' || o.status === 'pending'));
-    await Promise.all(toUpdate.map(o => backend.updateOrderStatus(o.id, { status: 'delivered' })));
-    
+    const prevOrders = orders;
+
     setOrders(prev => prev.map(o => {
       if (selectedOrderIds.has(o.id) && (o.status === 'ongoing' || o.status === 'pending')) {
         return { ...o, status: 'delivered' };
@@ -120,6 +155,12 @@ export const SellerDashboard = () => {
       return o;
     }));
     setSelectedOrderIds(new Set());
+
+    try {
+      await Promise.all(toUpdate.map(o => backend.updateOrderStatus(o.id, { status: 'delivered' })));
+    } catch {
+      setOrders(prevOrders);
+    }
   };
 
   const handleBulkExport = () => {
@@ -167,6 +208,14 @@ export const SellerDashboard = () => {
 
   const isUserVerified = Boolean(user.isVerified || user.verificationLabel === 'verified');
 
+  if (loading) {
+    return (
+      <div className="w-full max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-8">
+        <DashboardSkeleton />
+      </div>
+    );
+  }
+
   return (
     <div className="w-full max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-8 overflow-x-hidden">
       
@@ -174,10 +223,14 @@ export const SellerDashboard = () => {
       <div className="mb-6 sm:mb-8 flex flex-col md:flex-row md:items-center md:justify-between gap-4 sm:gap-6 bg-white p-4 sm:p-6 rounded-2xl border border-coffee/10 shadow-sm">
         <div className="flex items-center gap-3 sm:gap-5">
           <div className="relative w-14 h-14 sm:w-20 sm:h-20 rounded-full border-2 border-gold/50 p-0.5 shadow-md shrink-0 bg-cream-alt">
-            <img 
-              src={user.profilePic || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.username)}&background=5C3A24&color=FAF3E7`} 
-              alt={user.username} 
+            <OptimizedImage
+              src={user.profilePic}
+              fallbackName={user.username}
+              priority
+              alt={user.username}
               className="w-full h-full rounded-full object-cover"
+              width={80}
+              height={80}
             />
             {isUserVerified && (
               <span className="absolute -bottom-1 -right-1 filter drop-shadow">
@@ -325,7 +378,7 @@ export const SellerDashboard = () => {
                  <button onClick={() => { setEditingGig(gig); setCreateGigOpen(true); }} className="p-2 bg-white rounded-full shadow-sm text-coffee hover:bg-gray-50"><Edit2 size={14} /></button>
                  <button onClick={() => handleDeleteGig(gig.id)} className="p-2 bg-red-500 rounded-full shadow-sm text-white hover:bg-red-600"><Trash2 size={14} /></button>
               </div>
-              <img src={gig.mediaUrl} alt="Gig" className="w-full h-40 object-cover transform group-hover:scale-105 transition-transform duration-500" />
+              <OptimizedImage src={gig.mediaUrl} fallbackName={gig.title_en} alt="Gig" className="w-full h-40 object-cover transform group-hover:scale-105 transition-transform duration-500" />
               <div className="p-4 relative bg-white">
                 <h4 className="font-medium text-coffee mb-2">{locale === 'en' ? gig.title_en : gig.title_fr}</h4>
                 <p className="font-bold text-coffee">{gig.price.toLocaleString()} FCFA</p>
@@ -423,7 +476,14 @@ export const SellerDashboard = () => {
                         onChange={() => toggleOrderSelection(order.id)}
                         className="w-5 h-5 rounded border-coffee/20 accent-coffee shrink-0"
                       />
-                     {thumbUrl && <img src={thumbUrl} alt="Gig" className="w-16 h-16 rounded-xl object-cover border border-coffee/10" />}
+                     <OptimizedImage
+                       src={thumbUrl}
+                       fallbackName={displayTitle || 'Gig'}
+                       alt="Gig"
+                       className="w-16 h-16 rounded-xl object-cover border border-coffee/10 shrink-0"
+                       width={64}
+                       height={64}
+                     />
                      <div>
                        <p className="text-sm font-bold text-coffee mb-1">
                          {displayTitle}
@@ -443,12 +503,18 @@ export const SellerDashboard = () => {
                         <motion.button 
                           whileHover={{ scale: 1.05 }}
                           whileTap={{ scale: 0.95 }}
-                          onClick={() => {
-                            backend.updateOrderStatus(order.id, { status: 'delivered' }).then(() => {
-                               setOrders(orders.map(o => o.id === order.id ? { ...o, status: 'delivered' } : o));
-                               setRatingOrderId(order.id);
-                               setRatingModalOpen(true);
-                            });
+                          onClick={async () => {
+                            const prevOrders = orders;
+                            setOrders(orders.map(o => o.id === order.id ? { ...o, status: 'delivered' } : o));
+                            setRatingOrderId(order.id);
+                            setRatingModalOpen(true);
+                            try {
+                              await backend.updateOrderStatus(order.id, { status: 'delivered' });
+                            } catch {
+                              setOrders(prevOrders);
+                              setRatingModalOpen(false);
+                              setRatingOrderId(null);
+                            }
                           }}
                           className="flex-1 md:flex-none bg-gold text-coffee hover:bg-gold/80 px-6 py-2 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 shadow-sm"
                         >
@@ -460,13 +526,35 @@ export const SellerDashboard = () => {
                  </div>
                );
              })}
+             {ordersHasMore && (
+               <div className="p-4 text-center bg-cream-alt/50">
+                 <button
+                   type="button"
+                   onClick={handleLoadMoreOrders}
+                   disabled={loadingMoreOrders}
+                   className="px-5 py-2 rounded-xl bg-white border border-coffee/15 text-xs font-bold text-coffee hover:bg-cream transition-colors disabled:opacity-50"
+                 >
+                   {loadingMoreOrders
+                     ? locale === 'en' ? 'Loading...' : 'Chargement...'
+                     : locale === 'en' ? 'Load More Orders' : 'Charger plus de commandes'}
+                 </button>
+               </div>
+             )}
            </div>
          )}
       </div>
 
       {/* Modals */}
-      {createGigOpen && <CreateGigModal existingGig={editingGig} onClose={() => { setCreateGigOpen(false); setEditingGig(null); }} onGigCreated={fetchData} />}
-      {verifyOpen && <VerificationModal onClose={() => setVerifyOpen(false)} />}
+      {createGigOpen && (
+        <Suspense fallback={null}>
+          <CreateGigModal existingGig={editingGig} onClose={() => { setCreateGigOpen(false); setEditingGig(null); }} onGigCreated={fetchData} />
+        </Suspense>
+      )}
+      {verifyOpen && (
+        <Suspense fallback={null}>
+          <VerificationModal onClose={() => setVerifyOpen(false)} />
+        </Suspense>
+      )}
       
       {/* Toast Notification */}
       {copyToast && (
@@ -507,20 +595,24 @@ export const SellerDashboard = () => {
       )}
 
       {ratingModalOpen && (
-        <RatingModal 
-          onClose={() => {
-            setRatingModalOpen(false);
-            setRatingOrderId(null);
-          }} 
-          onSubmit={(_rating, _review) => {
-            setRatingModalOpen(false);
-            setRatingOrderId(null);
-          }} 
-        />
+        <Suspense fallback={null}>
+          <RatingModal 
+            onClose={() => {
+              setRatingModalOpen(false);
+              setRatingOrderId(null);
+            }} 
+            onSubmit={(_rating, _review) => {
+              setRatingModalOpen(false);
+              setRatingOrderId(null);
+            }} 
+          />
+        </Suspense>
       )}
 
       {profileModalOpen && (
-        <ProfileModal onClose={() => setProfileModalOpen(false)} />
+        <Suspense fallback={null}>
+          <ProfileModal onClose={() => setProfileModalOpen(false)} />
+        </Suspense>
       )}
     </div>
   );

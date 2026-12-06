@@ -221,35 +221,117 @@ function mapRowToNotification(row: any): AppNotification {
   };
 }
 
+export interface PaginatedResult<T> {
+  items: T[];
+  page: number;
+  limit: number;
+  total: number;
+  hasMore: boolean;
+}
+
+const inflightGets = new Map<string, Promise<any>>();
+const clientGetCache = new Map<string, { expiresAt: number; data: any }>();
+const DEFAULT_CLIENT_CACHE_TTL_MS = 2500;
+
+export function invalidateClientCache(prefix?: string) {
+  if (!prefix) {
+    clientGetCache.clear();
+    return;
+  }
+  for (const key of clientGetCache.keys()) {
+    if (key.startsWith(prefix)) {
+      clientGetCache.delete(key);
+    }
+  }
+}
+
+async function deduplicatedGet<T>(
+  cacheKey: string,
+  fetcher: () => Promise<T>,
+  ttlMs: number = DEFAULT_CLIENT_CACHE_TTL_MS
+): Promise<T> {
+  const now = Date.now();
+  const cached = clientGetCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.data as T;
+  }
+
+  const inflight = inflightGets.get(cacheKey);
+  if (inflight) {
+    return inflight as Promise<T>;
+  }
+
+  const promise = (async () => {
+    try {
+      const result = await fetcher();
+      clientGetCache.set(cacheKey, { expiresAt: Date.now() + ttlMs, data: result });
+      return result;
+    } finally {
+      inflightGets.delete(cacheKey);
+    }
+  })();
+
+  inflightGets.set(cacheKey, promise);
+  return promise;
+}
+
+let ssrBootstrapConsumed = false;
+function readSsrBootstrapGigs(): ServiceGig[] | null {
+  if (ssrBootstrapConsumed || typeof document === 'undefined') return null;
+  ssrBootstrapConsumed = true;
+  try {
+    const el = document.getElementById('repara-ssr-data');
+    if (!el?.textContent) return null;
+    const parsed = JSON.parse(el.textContent);
+    if (Array.isArray(parsed?.initialGigs) && parsed.initialGigs.length > 0) {
+      return parsed.initialGigs.map(mapRowToGig);
+    }
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
 export interface LoginOutcome {
   user: User | null;
 }
 
 export const backend = {
+  getSsrInitialGigs: (): ServiceGig[] => {
+    return readSsrBootstrapGigs() || [];
+  },
+
   getSession: async (): Promise<{
     authenticated: boolean;
     user: User | null;
     isAdmin: boolean;
   }> => {
-    try {
-      const res = await apiFetch('/api/auth/session');
-      if (res.ok) {
-        const json = await res.json();
-        if (json.csrfToken) setMemoryTokens(undefined, undefined, json.csrfToken);
-        return {
-          authenticated: Boolean(json.authenticated),
-          user: json.user ? mapProfileToUser(json.user) : null,
-          isAdmin: Boolean(json.isAdmin),
-        };
-      }
-    } catch {
-      // Non-fatal
-    }
-    return { authenticated: false, user: null, isAdmin: false };
+    return deduplicatedGet(
+      'auth:session',
+      async () => {
+        try {
+          const res = await apiFetch('/api/auth/session');
+          if (res.ok) {
+            const json = await res.json();
+            if (json.csrfToken) setMemoryTokens(undefined, undefined, json.csrfToken);
+            return {
+              authenticated: Boolean(json.authenticated),
+              user: json.user ? mapProfileToUser(json.user) : null,
+              isAdmin: Boolean(json.isAdmin),
+            };
+          }
+        } catch {
+          // Non-fatal
+        }
+        return { authenticated: false, user: null, isAdmin: false };
+      },
+      1200
+    );
   },
 
   logoutSession: async (): Promise<void> => {
     clearMemoryTokens();
+    invalidateClientCache();
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {}
@@ -258,36 +340,87 @@ export const backend = {
     }
   },
 
-  getUsers: async (): Promise<User[]> => {
-    try {
-      const res = await apiFetch('/api/users');
-      if (res.ok) {
-        const json = await res.json();
-        if (json.users && Array.isArray(json.users)) {
-          return json.users
-            .filter((u: any) => u && u.id !== '99999999-9999-4999-8999-999999999999')
-            .map(mapProfileToUser);
+  getUsersPage: async (
+    page: number = 1,
+    limit: number = 24,
+    filters?: { search?: string; role?: string }
+  ): Promise<PaginatedResult<User>> => {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (filters?.search?.trim()) params.set('search', filters.search.trim());
+    if (filters?.role?.trim()) params.set('role', filters.role.trim());
+    const qs = params.toString();
+
+    return deduplicatedGet(`users:page:${qs}`, async () => {
+      try {
+        const res = await apiFetch(`/api/users?${qs}`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = Array.isArray(json.users)
+            ? json.users
+                .filter((u: any) => u && u.id !== '99999999-9999-4999-8999-999999999999')
+                .map(mapProfileToUser)
+            : [];
+          const pagination = json.pagination || {};
+          return {
+            items,
+            page: Number(pagination.page) || page,
+            limit: Number(pagination.limit) || limit,
+            total: Number(pagination.total) || items.length,
+            hasMore: Boolean(pagination.hasMore),
+          };
         }
+      } catch (e) {
+        console.warn('Server /api/users fetch error:', e);
       }
-    } catch (e) {
-      console.warn('Server /api/users fetch error:', e);
+      return { items: [], page, limit, total: 0, hasMore: false };
+    });
+  },
+
+  getUsers: async (): Promise<User[]> => {
+    const res = await backend.getUsersPage(1, 50);
+    return res.items;
+  },
+
+  getGigsPage: async (
+    page: number = 1,
+    limit: number = 24,
+    filters?: { search?: string; category?: string; sellerId?: string }
+  ): Promise<PaginatedResult<ServiceGig>> => {
+    const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+    if (filters?.search?.trim()) params.set('search', filters.search.trim());
+    if (filters?.category?.trim() && filters.category !== 'All') {
+      params.set('category', filters.category.trim());
     }
-    return [];
+    if (filters?.sellerId?.trim()) params.set('sellerId', filters.sellerId.trim());
+    const qs = params.toString();
+
+    return deduplicatedGet(`gigs:page:${qs}`, async () => {
+      try {
+        const res = await apiFetch(`/api/gigs?${qs}`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = Array.isArray(json.gigs)
+            ? json.gigs.filter((g: any) => g && g.id).map(mapRowToGig)
+            : [];
+          const pagination = json.pagination || {};
+          return {
+            items,
+            page: Number(pagination.page) || page,
+            limit: Number(pagination.limit) || limit,
+            total: Number(pagination.total) || items.length,
+            hasMore: Boolean(pagination.hasMore),
+          };
+        }
+      } catch (e) {
+        console.warn('Server /api/gigs fetch note:', e);
+      }
+      return { items: [], page, limit, total: 0, hasMore: false };
+    });
   },
 
   getGigs: async (): Promise<ServiceGig[]> => {
-    try {
-      const res = await apiFetch('/api/gigs');
-      if (res.ok) {
-        const json = await res.json();
-        if (json.gigs && Array.isArray(json.gigs)) {
-          return json.gigs.filter((g: any) => g && g.id).map(mapRowToGig);
-        }
-      }
-    } catch (e) {
-      console.warn('Server /api/gigs fetch note:', e);
-    }
-    return [];
+    const res = await backend.getGigsPage(1, 48);
+    return res.items;
   },
 
   getCategories: () => MOCK_CATEGORIES,
@@ -515,20 +648,25 @@ export const backend = {
     if (!res.ok || !json.user) {
       throw new Error(json.error || 'Failed to save profile changes.');
     }
+    invalidateClientCache('users:');
+    invalidateClientCache('profile:');
+    invalidateClientCache('auth:');
     return mapProfileToUser(json.user);
   },
 
   getProfile: async (userId: string): Promise<User | null> => {
-    try {
-      const res = await apiFetch(`/api/profile/${encodeURIComponent(userId)}`);
-      if (res.ok) {
-        const json = await res.json();
-        if (json.user) return mapProfileToUser(json.user);
+    return deduplicatedGet(`profile:${userId}`, async () => {
+      try {
+        const res = await apiFetch(`/api/profile/${encodeURIComponent(userId)}`);
+        if (res.ok) {
+          const json = await res.json();
+          if (json.user) return mapProfileToUser(json.user);
+        }
+      } catch (e) {
+        console.warn('Server /api/profile fetch error:', e);
       }
-    } catch (e) {
-      console.warn('Server /api/profile fetch error:', e);
-    }
-    return null;
+      return null;
+    });
   },
 
   verifyUser: async (
@@ -544,6 +682,8 @@ export const backend = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Admin verification failed');
     }
+    invalidateClientCache('users:');
+    invalidateClientCache('profile:');
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
@@ -563,6 +703,8 @@ export const backend = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to suspend user');
     }
+    invalidateClientCache('users:');
+    invalidateClientCache('profile:');
   },
 
   unsuspendUser: async (userId: string): Promise<void> => {
@@ -574,6 +716,8 @@ export const backend = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to unsuspend user');
     }
+    invalidateClientCache('users:');
+    invalidateClientCache('profile:');
   },
 
   deleteUser: async (userId: string): Promise<void> => {
@@ -585,6 +729,9 @@ export const backend = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to delete user');
     }
+    invalidateClientCache('users:');
+    invalidateClientCache('gigs:');
+    invalidateClientCache('admin:');
   },
 
   createGig: async (
@@ -608,6 +755,8 @@ export const backend = {
       throw new Error(json.error || 'Failed to save gig.');
     }
 
+    invalidateClientCache('gigs:');
+    invalidateClientCache('admin:');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('repara_gigs_updated', { detail: { gig: newGig } }));
     }
@@ -623,22 +772,41 @@ export const backend = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to delete gig.');
     }
+    invalidateClientCache('gigs:');
+    invalidateClientCache('admin:');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('repara_gigs_updated', { detail: { gigId, deleted: true } }));
     }
   },
 
-  getAllGigsAdmin: async (): Promise<ServiceGig[]> => {
-    try {
-      const res = await apiFetch('/api/admin/all-gigs');
-      if (res.ok) {
-        const json = await res.json();
-        if (json.gigs && Array.isArray(json.gigs)) {
-          return json.gigs.map(mapRowToGig);
+  getAllGigsAdminPage: async (
+    page: number = 1,
+    limit: number = 30
+  ): Promise<PaginatedResult<ServiceGig>> => {
+    const qs = new URLSearchParams({ page: String(page), limit: String(limit) }).toString();
+    return deduplicatedGet(`admin:gigs:${qs}`, async () => {
+      try {
+        const res = await apiFetch(`/api/admin/all-gigs?${qs}`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = Array.isArray(json.gigs) ? json.gigs.map(mapRowToGig) : [];
+          const pagination = json.pagination || {};
+          return {
+            items,
+            page: Number(pagination.page) || page,
+            limit: Number(pagination.limit) || limit,
+            total: Number(pagination.total) || items.length,
+            hasMore: Boolean(pagination.hasMore),
+          };
         }
-      }
-    } catch {}
-    return backend.getGigs();
+      } catch {}
+      return backend.getGigsPage(page, limit);
+    });
+  },
+
+  getAllGigsAdmin: async (): Promise<ServiceGig[]> => {
+    const res = await backend.getAllGigsAdminPage(1, 50);
+    return res.items;
   },
 
   updateGig: async (
@@ -654,6 +822,8 @@ export const backend = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to update gig.');
     }
+    invalidateClientCache('gigs:');
+    invalidateClientCache('admin:');
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('repara_gigs_updated', { detail: { gigId, updates } }));
     }
@@ -685,6 +855,8 @@ export const backend = {
     if (!res.ok || !json.order) {
       throw new Error(json.error || 'Failed to create order.');
     }
+    invalidateClientCache(`orders:${buyerId}`);
+    invalidateClientCache(`orders:${sellerId}`);
     return json.order;
   },
 
@@ -709,18 +881,39 @@ export const backend = {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to update order status.');
     }
+    invalidateClientCache('orders:');
     return { id: orderId, ...update } as Order;
   },
 
+  getOrdersPage: async (
+    userId: string,
+    page: number = 1,
+    limit: number = 25
+  ): Promise<PaginatedResult<Order>> => {
+    const qs = new URLSearchParams({ page: String(page), limit: String(limit) }).toString();
+    return deduplicatedGet(`orders:${userId}:${qs}`, async () => {
+      try {
+        const res = await apiFetch(`/api/orders/user/${encodeURIComponent(userId)}?${qs}`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = Array.isArray(json.orders) ? json.orders : [];
+          const pagination = json.pagination || {};
+          return {
+            items,
+            page: Number(pagination.page) || page,
+            limit: Number(pagination.limit) || limit,
+            total: Number(pagination.total) || items.length,
+            hasMore: Boolean(pagination.hasMore),
+          };
+        }
+      } catch {}
+      return { items: [], page, limit, total: 0, hasMore: false };
+    });
+  },
+
   getOrdersByUser: async (userId: string): Promise<Order[]> => {
-    try {
-      const res = await apiFetch(`/api/orders/user/${encodeURIComponent(userId)}`);
-      if (res.ok) {
-        const json = await res.json();
-        return Array.isArray(json.orders) ? json.orders : [];
-      }
-    } catch {}
-    return [];
+    const res = await backend.getOrdersPage(userId, 1, 40);
+    return res.items;
   },
 
   triggerNotification: async (
@@ -736,23 +929,45 @@ export const backend = {
         method: 'POST',
         body: JSON.stringify({ userId, type, text_en, text_fr, metadata, _spam: spamMeta }),
       });
+      invalidateClientCache(`notifs:${userId}`);
     } catch {}
+  },
+
+  getUserNotificationsPage: async (
+    userId: string,
+    page: number = 1,
+    limit: number = 25
+  ): Promise<PaginatedResult<AppNotification>> => {
+    const qs = new URLSearchParams({ page: String(page), limit: String(limit) }).toString();
+    return deduplicatedGet(`notifs:${userId}:${qs}`, async () => {
+      try {
+        const res = await apiFetch(`/api/notifications/${encodeURIComponent(userId)}?${qs}`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = Array.isArray(json.notifications)
+            ? json.notifications.map(mapRowToNotification)
+            : [];
+          const pagination = json.pagination || {};
+          return {
+            items,
+            page: Number(pagination.page) || page,
+            limit: Number(pagination.limit) || limit,
+            total: Number(pagination.total) || items.length,
+            hasMore: Boolean(pagination.hasMore),
+          };
+        }
+      } catch {}
+      return { items: [], page, limit, total: 0, hasMore: false };
+    });
   },
 
   getUserNotifications: async (userId: string): Promise<AppNotification[]> => {
-    try {
-      const res = await apiFetch(`/api/notifications/${encodeURIComponent(userId)}`);
-      if (res.ok) {
-        const json = await res.json();
-        return Array.isArray(json.notifications)
-          ? json.notifications.map(mapRowToNotification)
-          : [];
-      }
-    } catch {}
-    return [];
+    const res = await backend.getUserNotificationsPage(userId, 1, 30);
+    return res.items;
   },
 
   markNotificationRead: async (notifId: string): Promise<void> => {
+    invalidateClientCache('notifs:');
     await apiFetch('/api/notifications/read', {
       method: 'POST',
       body: JSON.stringify({ notifId }),
@@ -760,6 +975,7 @@ export const backend = {
   },
 
   deleteNotification: async (notifId: string): Promise<void> => {
+    invalidateClientCache('notifs:');
     await apiFetch('/api/notifications/delete', {
       method: 'POST',
       body: JSON.stringify({ notifId }),
@@ -783,6 +999,7 @@ export const backend = {
     if (!res.ok || !json.message) {
       throw new Error(json.error || 'Failed to send message');
     }
+    invalidateClientCache('messages:');
     return {
       id: json.message.id,
       senderId: json.message.sender_id,
@@ -794,26 +1011,66 @@ export const backend = {
     };
   },
 
+  getMessagesPage: async (
+    userId: string,
+    page: number = 1,
+    limit: number = 30
+  ): Promise<PaginatedResult<Message>> => {
+    const qs = new URLSearchParams({ page: String(page), limit: String(limit) }).toString();
+    return deduplicatedGet(`messages:${userId}:${qs}`, async () => {
+      try {
+        const res = await apiFetch(`/api/messages/${encodeURIComponent(userId)}?${qs}`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = Array.isArray(json.messages) ? json.messages : [];
+          const pagination = json.pagination || {};
+          return {
+            items,
+            page: Number(pagination.page) || page,
+            limit: Number(pagination.limit) || limit,
+            total: Number(pagination.total) || items.length,
+            hasMore: Boolean(pagination.hasMore),
+          };
+        }
+      } catch {}
+      return { items: [], page, limit, total: 0, hasMore: false };
+    });
+  },
+
   getMessagesForUser: async (userId: string): Promise<Message[]> => {
-    try {
-      const res = await apiFetch(`/api/messages/${encodeURIComponent(userId)}`);
-      if (res.ok) {
-        const json = await res.json();
-        return Array.isArray(json.messages) ? json.messages : [];
-      }
-    } catch {}
-    return [];
+    const res = await backend.getMessagesPage(userId, 1, 40);
+    return res.items;
+  },
+
+  getReviewsPage: async (
+    providerId: string,
+    page: number = 1,
+    limit: number = 10
+  ): Promise<PaginatedResult<Review>> => {
+    const qs = new URLSearchParams({ page: String(page), limit: String(limit) }).toString();
+    return deduplicatedGet(`reviews:${providerId}:${qs}`, async () => {
+      try {
+        const res = await apiFetch(`/api/reviews/${encodeURIComponent(providerId)}?${qs}`);
+        if (res.ok) {
+          const json = await res.json();
+          const items = Array.isArray(json.reviews) ? json.reviews : [];
+          const pagination = json.pagination || {};
+          return {
+            items,
+            page: Number(pagination.page) || page,
+            limit: Number(pagination.limit) || limit,
+            total: Number(pagination.total) || items.length,
+            hasMore: Boolean(pagination.hasMore),
+          };
+        }
+      } catch {}
+      return { items: [], page, limit, total: 0, hasMore: false };
+    });
   },
 
   getReviewsForUser: async (providerId: string): Promise<Review[]> => {
-    try {
-      const res = await apiFetch(`/api/reviews/${encodeURIComponent(providerId)}`);
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json.reviews)) return json.reviews;
-      }
-    } catch {}
-    return [];
+    const res = await backend.getReviewsPage(providerId, 1, 20);
+    return res.items;
   },
 
   canUserReviewProvider: async (
@@ -888,6 +1145,7 @@ export const backend = {
     if (!res.ok || !json.review) {
       throw new Error(json.error || 'Failed to submit review');
     }
+    invalidateClientCache(`reviews:${review.revieweeId}`);
     return {
       id: json.review.id,
       orderId: json.review.order_id || undefined,
@@ -899,6 +1157,14 @@ export const backend = {
       timestamp: json.review.timestamp,
       isVerifiedClient: true,
     };
+  },
+
+  getAdminPerformanceMetrics: async (): Promise<any | null> => {
+    try {
+      const res = await apiFetch('/api/admin/performance');
+      if (res.ok) return res.json();
+    } catch {}
+    return null;
   },
 
   getSellerStats: async (_sellerId: string) => {

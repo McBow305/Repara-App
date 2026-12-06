@@ -1,12 +1,17 @@
-import React, { useState, useEffect, useMemo } from 'react';
-import { Star, ShieldCheck, CheckCircle2, MessageSquarePlus, Filter, ThumbsUp, Sparkles, User, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect, useMemo, Suspense, lazy, useCallback } from 'react';
+import { Star, ShieldCheck, MessageSquarePlus } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { backend } from '../services/backend';
 import { Review } from '../services/types';
-import { ServiceReviewModal } from './ServiceReviewModal';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import { GoldenTick } from './GoldenTick';
+import { ReviewsSkeleton } from './Skeletons';
+import { OptimizedImage } from './OptimizedImage';
+
+const ServiceReviewModal = lazy(() =>
+  import('./ServiceReviewModal').then((m) => ({ default: m.ServiceReviewModal }))
+);
 
 interface ServiceReviewsDisplayProps {
   providerId: string;
@@ -25,6 +30,9 @@ export const ServiceReviewsDisplay: React.FC<ServiceReviewsDisplayProps> = ({
   const { user } = useAuth();
 
   const [reviews, setReviews] = useState<Review[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [activeFilter, setActiveFilter] = useState<'all' | '5' | '4' | 'comments'>('all');
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -35,32 +43,50 @@ export const ServiceReviewsDisplay: React.FC<ServiceReviewsDisplayProps> = ({
     completedOrderId?: string;
   }>({ canReview: false, isVerifiedClient: false });
 
-  const fetchReviewsData = async () => {
+  const fetchReviewsData = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await backend.getReviewsForUser(providerId);
-      setReviews(data);
-
-      if (user) {
-        const elig = await backend.canUserReviewProvider(user.id, providerId);
-        setEligibility(elig);
-      } else {
-        setEligibility({
-          canReview: false,
-          isVerifiedClient: false,
-          reason: locale === 'en' ? 'Sign in to leave a verified review.' : 'Connectez-vous pour laisser un avis vérifié.',
-        });
-      }
+      const [pageData, elig] = await Promise.all([
+        backend.getReviewsPage(providerId, 1, 10),
+        user
+          ? backend.canUserReviewProvider(user.id, providerId)
+          : Promise.resolve({
+              canReview: false,
+              isVerifiedClient: false,
+              reason:
+                locale === 'en'
+                  ? 'Sign in to leave a verified review.'
+                  : 'Connectez-vous pour laisser un avis vérifié.',
+            }),
+      ]);
+      setReviews(pageData.items);
+      setPage(1);
+      setHasMore(pageData.hasMore);
+      setEligibility(elig);
     } catch (err) {
       console.warn('Failed to load reviews for provider:', err);
     } finally {
       setLoading(false);
     }
-  };
+  }, [providerId, user, locale]);
 
   useEffect(() => {
     fetchReviewsData();
-  }, [providerId, user]);
+  }, [fetchReviewsData]);
+
+  const handleLoadMoreReviews = async () => {
+    if (loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const nextPage = page + 1;
+      const pageData = await backend.getReviewsPage(providerId, nextPage, 10);
+      setReviews((prev) => [...prev, ...pageData.items]);
+      setPage(nextPage);
+      setHasMore(pageData.hasMore);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Compute rating metrics
   const { averageRating, starCounts, totalReviews } = useMemo(() => {
@@ -185,7 +211,9 @@ export const ServiceReviewsDisplay: React.FC<ServiceReviewsDisplayProps> = ({
                 <div className="flex-1 h-2.5 bg-coffee/5 rounded-full overflow-hidden">
                   <div
                     className="h-full bg-gold rounded-full transition-all duration-500"
-                    style={{ width: `${percentage}%` }}
+                    ref={(el) => {
+                      if (el) el.style.width = `${percentage}%`;
+                    }}
                   />
                 </div>
 
@@ -247,83 +275,95 @@ export const ServiceReviewsDisplay: React.FC<ServiceReviewsDisplayProps> = ({
       {/* Reviews List */}
       <div className="space-y-4">
         {loading ? (
-          <div className="py-12 flex flex-col items-center justify-center text-coffee/50 text-xs">
-            <div className="w-6 h-6 border-2 border-gold border-t-transparent rounded-full animate-spin mb-3" />
-            <span>{locale === 'en' ? 'Loading verified reviews...' : 'Chargement des avis vérifiés...'}</span>
-          </div>
+          <ReviewsSkeleton />
         ) : filteredReviews.length > 0 ? (
-          filteredReviews.map((rev) => {
-            const isAnon = rev.isAnonymous;
-            const displayName = isAnon
-              ? locale === 'en'
-                ? 'Anonymous Verified Client'
-                : 'Client Vérifié Anonyme'
-              : rev.reviewerName || 'Client';
+          <>
+            {filteredReviews.map((rev) => {
+              const isAnon = rev.isAnonymous;
+              const displayName = isAnon
+                ? locale === 'en'
+                  ? 'Anonymous Verified Client'
+                  : 'Client Vérifié Anonyme'
+                : rev.reviewerName || 'Client';
 
-            return (
-              <motion.div
-                key={rev.id}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="bg-white rounded-2xl p-5 border border-coffee/10 shadow-sm transition-shadow hover:shadow-md space-y-3"
-              >
-                {/* Reviewer Header */}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="relative shrink-0">
-                      <img
-                        src={
-                          !isAnon && rev.reviewerPic
-                            ? rev.reviewerPic
-                            : `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=5C3A24&color=FAF3E7`
-                        }
-                        alt={displayName}
-                        className="w-10 h-10 rounded-full object-cover border border-coffee/10"
-                      />
-                      {Boolean(rev.isVerifiedClient) && (
-                        <span className="absolute -bottom-1 -right-1 filter drop-shadow">
-                          <GoldenTick size={14} />
-                        </span>
-                      )}
-                    </div>
-
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-coffee text-sm">{displayName}</span>
-                        {rev.isVerifiedClient && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                            <ShieldCheck size={12} className="text-emerald-600" />
-                            {locale === 'en' ? 'Verified Client' : 'Client Vérifié'}
+              return (
+                <motion.div
+                  key={rev.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  className="bg-white rounded-2xl p-5 border border-coffee/10 shadow-sm transition-shadow hover:shadow-md space-y-3"
+                >
+                  {/* Reviewer Header */}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="relative shrink-0">
+                        <OptimizedImage
+                          src={!isAnon ? rev.reviewerPic : undefined}
+                          fallbackName={displayName}
+                          alt={displayName}
+                          className="w-10 h-10 rounded-full object-cover border border-coffee/10"
+                          width={40}
+                          height={40}
+                        />
+                        {Boolean(rev.isVerifiedClient) && (
+                          <span className="absolute -bottom-1 -right-1 filter drop-shadow">
+                            <GoldenTick size={14} />
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2 text-[11px] text-coffee/50 mt-0.5">
-                        <span>{formatDate(rev.timestamp)}</span>
-                        <span>·</span>
-                        <span className="text-coffee/60">
-                          {locale === 'en' ? 'Verified Hire on Repara' : 'Prestation vérifiée Repara'}
-                        </span>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-coffee text-sm">{displayName}</span>
+                          {rev.isVerifiedClient && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                              <ShieldCheck size={12} className="text-emerald-600" />
+                              {locale === 'en' ? 'Verified Client' : 'Client Vérifié'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 text-[11px] text-coffee/50 mt-0.5">
+                          <span>{formatDate(rev.timestamp)}</span>
+                          <span>·</span>
+                          <span className="text-coffee/60">
+                            {locale === 'en' ? 'Verified Hire on Repara' : 'Prestation vérifiée Repara'}
+                          </span>
+                        </div>
                       </div>
+                    </div>
+
+                    {/* Star Score Badge */}
+                    <div className="flex items-center gap-1 text-gold bg-cream/60 px-2.5 py-1 rounded-lg border border-coffee/5 shrink-0">
+                      <Star size={13} className="fill-gold" />
+                      <span className="text-xs font-bold text-coffee">{rev.rating}</span>
                     </div>
                   </div>
 
-                  {/* Star Score Badge */}
-                  <div className="flex items-center gap-1 text-gold bg-cream/60 px-2.5 py-1 rounded-lg border border-coffee/5 shrink-0">
-                    <Star size={13} className="fill-gold" />
-                    <span className="text-xs font-bold text-coffee">{rev.rating}</span>
-                  </div>
-                </div>
-
-                {/* Review Text */}
-                {rev.comment && (
-                  <p className="text-sm text-coffee/85 leading-relaxed pl-13 pt-1 border-t border-coffee/5">
-                    "{rev.comment}"
-                  </p>
-                )}
-              </motion.div>
-            );
-          })
+                  {/* Review Text */}
+                  {rev.comment && (
+                    <p className="text-sm text-coffee/85 leading-relaxed pl-13 pt-1 border-t border-coffee/5">
+                      "{rev.comment}"
+                    </p>
+                  )}
+                </motion.div>
+              );
+            })}
+            {hasMore && (
+              <div className="pt-2 text-center">
+                <button
+                  type="button"
+                  onClick={handleLoadMoreReviews}
+                  disabled={loadingMore}
+                  className="px-4 py-2 bg-cream-alt hover:bg-cream text-coffee border border-coffee/15 rounded-xl text-xs font-bold disabled:opacity-50"
+                >
+                  {loadingMore
+                    ? locale === 'en' ? 'Loading...' : 'Chargement...'
+                    : locale === 'en' ? 'Load More Reviews' : "Charger plus d'avis"}
+                </button>
+              </div>
+            )}
+          </>
         ) : (
           <div className="bg-white/60 border border-dashed border-coffee/20 rounded-2xl p-8 text-center space-y-3">
             <div className="w-12 h-12 bg-cream rounded-full flex items-center justify-center mx-auto text-gold shadow-sm">
@@ -349,14 +389,16 @@ export const ServiceReviewsDisplay: React.FC<ServiceReviewsDisplayProps> = ({
 
       {/* Review Modal */}
       {reviewModalOpen && (
-        <ServiceReviewModal
-          providerId={providerId}
-          providerName={providerName}
-          providerPic={providerPic}
-          orderId={eligibility.completedOrderId}
-          onClose={() => setReviewModalOpen(false)}
-          onReviewSubmitted={handleReviewAdded}
-        />
+        <Suspense fallback={null}>
+          <ServiceReviewModal
+            providerId={providerId}
+            providerName={providerName}
+            providerPic={providerPic}
+            orderId={eligibility.completedOrderId}
+            onClose={() => setReviewModalOpen(false)}
+            onReviewSubmitted={handleReviewAdded}
+          />
+        </Suspense>
       )}
     </div>
   );

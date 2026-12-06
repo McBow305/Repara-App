@@ -3,6 +3,7 @@ import { Search, Sparkles, Clock, X, Trash2, ArrowUpRight } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useSpamGuard, HoneypotField, hasSuspiciousSpamContent } from '../utils/spamProtection';
 import { getCsrfHeaders } from '../services/backend';
+import { SearchDropdownSkeleton } from './Skeletons';
 
 const RECENT_SEARCHES_KEY = 'repara_recent_searches';
 const MAX_RECENT_SEARCHES = 5;
@@ -88,24 +89,31 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
   }, []);
 
   useEffect(() => {
-    const fetchSuggestions = async () => {
-      if (!query.trim()) {
-        setSuggestions([]);
-        return;
-      }
-      if (query.trim().length < 3) return;
-      if (spam.honeypot.trim().length > 0 || hasSuspiciousSpamContent([query], 1)) return;
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setSuggestions([]);
+      setLoading(false);
+      return;
+    }
+    if (trimmed.length < 3) {
+      setLoading(false);
+      return;
+    }
+    if (spam.honeypot.trim().length > 0 || hasSuspiciousSpamContent([query], 1)) return;
 
+    const controller = new AbortController();
+    const debounce = setTimeout(async () => {
       setLoading(true);
       try {
         const response = await fetch('/api/smart-diagnose', {
           method: 'POST',
           credentials: 'include',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
             ...getCsrfHeaders(),
           },
-          body: JSON.stringify({ query: query.trim(), locale, _spam: spam.getSpamPayload() }),
+          body: JSON.stringify({ query: trimmed, locale, _spam: spam.getSpamPayload() }),
         });
 
         if (!response.ok) {
@@ -113,6 +121,7 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
         }
 
         const data = await response.json();
+        if (controller.signal.aborted) return;
         let arr = [];
         try {
           arr = JSON.parse(data.text || '[]');
@@ -121,18 +130,21 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
         }
         setSuggestions(arr);
         setIsOpen(true);
-      } catch (err) {
-        console.error('AI Search Error:', err);
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.error('AI Search Error:', err);
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
+    }, 350);
+
+    return () => {
+      clearTimeout(debounce);
+      controller.abort();
     };
-
-    const debounce = setTimeout(() => {
-      fetchSuggestions();
-    }, 500);
-
-    return () => clearTimeout(debounce);
   }, [query, locale]);
 
   const commitSearch = (searchVal: string, cat?: string) => {
@@ -258,8 +270,9 @@ export const SmartDiagnoseSearch = ({ onSearch }: Props) => {
       )}
 
       {/* Dropdown with Recent Searches and AI Suggestions */}
-      {isOpen && (hasRecent || hasSuggestions) && (
+      {isOpen && (hasRecent || hasSuggestions || loading) && (
         <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-xl shadow-2xl border border-coffee/15 overflow-hidden animate-in slide-in-from-top-2 duration-150 divide-y divide-coffee/5 max-h-96 overflow-y-auto">
+          {loading && !hasSuggestions && <SearchDropdownSkeleton />}
           
           {/* Recent Searches Section (up to 5 saved queries) */}
           {hasRecent && matchingRecent.length > 0 && (

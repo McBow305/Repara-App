@@ -207,8 +207,9 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
           const ctx = canvas.getContext('2d');
           ctx?.drawImage(img, 0, 0, width, height);
 
-          // Compress to lightweight JPEG with 0.75 quality (~25KB)
-          const base64String = canvas.toDataURL('image/jpeg', 0.75);
+          // Compress to lightweight WebP (~15KB) with JPEG fallback
+          const webpString = canvas.toDataURL('image/webp', 0.80);
+          const base64String = webpString.startsWith('data:image/webp') ? webpString : canvas.toDataURL('image/jpeg', 0.75);
           setFormData(prev => ({ ...prev, profilePic: base64String }));
         };
         img.src = reader.result as string;

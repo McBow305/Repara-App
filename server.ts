@@ -10,6 +10,23 @@ import { GoogleGenAI } from '@google/genai';
 import { Resend } from 'resend';
 import rateLimit from 'express-rate-limit';
 import { createClient as createSupabaseClient, SupabaseClient } from '@supabase/supabase-js';
+import cluster from 'cluster';
+import os from 'os';
+import {
+  createPooledFetch,
+  getPoolTelemetry,
+  compressionMiddleware,
+  staticAssetHeadersMiddleware,
+  cacheStore,
+  backgroundQueue,
+  telemetryMiddleware,
+  getTelemetrySummary,
+  parsePagination,
+  paginateArray,
+  recordRumMetric,
+  getRumSummary,
+  injectSsrShellIntoHtml,
+} from './server/infra.ts';
 
 // ==========================================
 // 1. FILE PATHS & PERSISTENT DATA STORES
@@ -63,6 +80,16 @@ export function redactLogDetails(details: Record<string, any>): Record<string, a
   return safe;
 }
 
+const pendingAuditLines: string[] = [];
+let auditFlushScheduled = false;
+
+function flushAuditLogsAsync() {
+  auditFlushScheduled = false;
+  if (pendingAuditLines.length === 0) return;
+  const payload = pendingAuditLines.splice(0, pendingAuditLines.length).join('');
+  fs.promises.appendFile(AUDIT_LOG_FILE, payload, 'utf-8').catch(() => {});
+}
+
 export function logSecurityEvent(
   eventType: string,
   details: Record<string, any>,
@@ -82,10 +109,10 @@ export function logSecurityEvent(
   if (eventType === 'UNHANDLED_EXCEPTION') {
     console.error(`[SERVER EXCEPTION] from ${ip}:`, JSON.stringify(safeDetails));
   }
-  try {
-    fs.appendFileSync(AUDIT_LOG_FILE, JSON.stringify(entry) + '\n', 'utf-8');
-  } catch {
-    // Non-fatal logging error
+  pendingAuditLines.push(JSON.stringify(entry) + '\n');
+  if (!auditFlushScheduled) {
+    auditFlushScheduled = true;
+    setTimeout(flushAuditLogsAsync, 150);
   }
 }
 
@@ -914,7 +941,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Master Plumber with 8+ years experience solving leaks, pipe fittings, and water heater installs across Douala.',
     skills: ['Plumber', 'Pipe Fitting', 'Water Heaters', 'Leak Repair'],
     hq_location: 'Akwa, Douala',
@@ -927,7 +954,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Certified electrical engineer and residential technician. Specializing in circuit breakers, solar installations, and wiring.',
     skills: ['Electrician', 'Solar Panels', 'Wiring', 'Circuit Breakers'],
     hq_location: 'Bastos, Yaoundé',
@@ -940,7 +967,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Cooling systems and generator specialist. Fast recharge, compressor repair, and regular maintenance.',
     skills: ['AC Technician', 'Generator Repair', 'Refrigeration'],
     hq_location: 'Bonapriso, Douala',
@@ -953,7 +980,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Professional interior and exterior painting contractor with 7 years of work in Bamenda.',
     skills: ['Painting', 'Waterproofing', 'Wall Finishing'],
     hq_location: 'Commercial Avenue, Bamenda (Northwest)',
@@ -966,7 +993,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Master carpenter and cabinet maker in Bafoussam.',
     skills: ['Carpentry', 'Cabinet Making', 'Roof Framing'],
     hq_location: 'Bafoussam (West Region)',
@@ -979,7 +1006,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Certified arc and MIG welder serving Buea and Limbe.',
     skills: ['Welder', 'Metal Fabrication', 'Burglar Proofing'],
     hq_location: 'Molyko, Buea (Southwest)',
@@ -992,7 +1019,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Diesel generator and electric pump mechanic serving Garoua.',
     skills: ['Generator Repair', 'Industrial Motors', 'Water Pumps'],
     hq_location: 'Garoua (North Region)',
@@ -1005,7 +1032,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Solar technician and renewable energy specialist in Maroua.',
     skills: ['Solar Panels', 'Inverters', 'Backup Power'],
     hq_location: 'Maroua (Far North Region)',
@@ -1018,7 +1045,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Experienced plumbing and maritime pipeline technician in Kribi.',
     skills: ['Plumber', 'Pool Maintenance', 'Drainage Systems'],
     hq_location: 'Kribi (South Region)',
@@ -1031,7 +1058,7 @@ const DEFAULT_SEED_PROFILES: any[] = [
     is_verified: true,
     verification_label: 'verified',
     profile_pic:
-      'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=400&auto=format&fit=crop&q=80',
+      'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=400&fm=webp&auto=format&fit=crop&q=78',
     bio: 'Certified building electrician in Bertoua.',
     skills: ['Electrician', 'Industrial Wiring', 'Panel Upgrades'],
     hq_location: 'Bertoua (East Region)',
@@ -1142,10 +1169,13 @@ const SUPABASE_KEY = (
   ''
 ).trim();
 
+const pooledFetch = createPooledFetch();
+
 export const supabaseServer: SupabaseClient | null =
   SUPABASE_URL && SUPABASE_KEY
     ? createSupabaseClient(SUPABASE_URL, SUPABASE_KEY, {
         auth: { persistSession: false, autoRefreshToken: false },
+        global: { fetch: pooledFetch },
       })
     : null;
 
@@ -1294,7 +1324,13 @@ async function findMergedProfileById(userId: string): Promise<any | null> {
   let sbData: any = null;
   if (supabaseServer) {
     await ensureServiceAuth();
-    const { data } = await supabaseServer.from('profiles').select('*').eq('id', userId).maybeSingle();
+    const { data } = await supabaseServer
+      .from('profiles')
+      .select(
+        'id, username, email, phone, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, company_name, company_phone, hq_location, registration_number, document_url, website_url, team_members, buyer_data, seller_data, created_at, updated_at'
+      )
+      .eq('id', userId)
+      .maybeSingle();
     sbData = data;
   }
 
@@ -1358,7 +1394,7 @@ async function findProfileByIdentifier(identifier: string): Promise<any | null> 
     if (safeLike) {
       const { data } = await supabaseServer
         .from('profiles')
-        .select('*')
+        .select('id, username, email, phone, company_name, company_phone, role')
         .or(`username.ilike.${safeLike},company_name.ilike.${safeLike},email.ilike.${safeLike},phone.eq.${safeLike}`)
         .limit(5);
       const matched = (data || []).find(matchesProfile);
@@ -1465,15 +1501,39 @@ function validateEnvironmentOnStartup() {
       `[ENV VALIDATION] Missing environment variable(s): ${missingServerVars.join(', ')}. Set them in your local .env or deployment secrets (see .env.example).`
     );
   }
+
+  const poolTelemetry = getPoolTelemetry();
+  if (!poolTelemetry.regionAligned) {
+    console.warn(
+      `[LATENCY WARNING] App server region (${poolTelemetry.serverRegion}) differs from DB region (${poolTelemetry.dbRegion}). Co-locate servers with your database to minimize RTT.`
+    );
+  }
 }
 
 async function startServer() {
   validateEnvironmentOnStartup();
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  // OpenTelemetry request tracing + Server-Timing + Brotli/Gzip compression + CDN/Browser static caching
+  app.use(telemetryMiddleware());
+  app.use(compressionMiddleware());
+  app.use(staticAssetHeadersMiddleware());
+
+  app.get('/healthz', (_req, res) => {
+    res.json({ status: 'ok', pid: process.pid, uptimeSeconds: Math.round(process.uptime()) });
+  });
+  app.get('/readyz', (_req, res) => {
+    res.json({
+      status: 'ready',
+      pid: process.pid,
+      pool: getPoolTelemetry(),
+      cacheBackend: cacheStore.stats.backend,
+    });
+  });
 
   // Enforce HTTPS in production
   app.use((req, res, next) => {
@@ -1976,6 +2036,7 @@ async function startServer() {
         profileRecord.company_phone,
       ]);
       saveStoredProfile(userId, profileRecord);
+      await cacheStore.invalidatePrefix('users:');
 
       if (supabaseServer) {
         try {
@@ -2170,16 +2231,14 @@ async function startServer() {
 
       let deliveryChannel: 'email' | 'masked_notification' = 'masked_notification';
       if (targetEmail && process.env.RESEND_API_KEY) {
-        try {
-          await sendViaResend(
+        backgroundQueue.enqueue('reset-email', () =>
+          sendViaResend(
             targetEmail,
             'Repara PIN Reset Verification Code',
             `<h2>PIN Reset Request</h2><p>Hello <b>${escapeHtml(profile.username || 'User')}</b>,</p><p>Your 6-digit verification code is: <strong style="font-size:20px;letter-spacing:3px;">${escapeHtml(code)}</strong></p><p>This code expires in 15 minutes.</p>`
-          );
-          deliveryChannel = 'email';
-        } catch {
-          // Non-fatal
-        }
+          )
+        );
+        deliveryChannel = 'email';
       }
 
       logSecurityEvent('PIN_RESET_REQUESTED', { userId: profile.id, channel: deliveryChannel }, req);
@@ -2286,12 +2345,14 @@ async function startServer() {
           return;
         }
       }
-      // Escape plain body to prevent raw HTML relay abuse
+      // Escape plain body to prevent raw HTML relay abuse and offload to async background queue
       const safeBody = isNonEmptyString(text, 5000)
         ? `<p>${escapeHtml(text)}</p>`
         : `<p>${escapeHtml(sanitizeString(String(html || ''), 5000))}</p>`;
-      const result = await sendViaResend(to, sanitizeString(subject, 200), safeBody);
-      res.json(result);
+      const jobId = backgroundQueue.enqueue('send-email', () =>
+        sendViaResend(to, sanitizeString(subject, 200), safeBody)
+      );
+      res.status(202).json({ success: true, queued: true, jobId });
     } catch {
       res.status(500).json({ error: 'Failed to send email.' });
     }
@@ -2336,7 +2397,7 @@ async function startServer() {
         const { data } = await supabaseServer
           .from('orders')
           .select(
-            '*, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
+            'id, buyer_id, seller_id, status, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
           )
           .eq('id', orderId)
           .maybeSingle();
@@ -2394,9 +2455,9 @@ async function startServer() {
       }
 
       if (toEmail) {
-        await sendViaResend(toEmail, subject, html);
+        backgroundQueue.enqueue('order-notify-email', () => sendViaResend(toEmail, subject, html));
       }
-      res.json({ success: true });
+      res.json({ success: true, queued: Boolean(toEmail) });
     } catch {
       res.status(500).json({ error: 'Internal order notification error.' });
     }
@@ -2408,42 +2469,57 @@ async function startServer() {
   app.get('/api/users', async (req, res) => {
     try {
       const viewer = await resolveViewerFromRequest(req);
-      const deletedSet = getDeletedUsers();
-      const overrides = getStoredVerifications();
-      const storedProfiles = getStoredProfiles();
-      const profilesMap = new Map<string, any>();
+      const { page, limit, hasExplicitPagination } = parsePagination(req, 30, 100);
+      const searchQ = String(req.query.search || '').trim().toLowerCase();
+      const roleFilter = String(req.query.role || '').trim().toLowerCase();
+      const canUsePublicCache = !viewer.isAdmin && !viewer.uid && !searchQ && !roleFilter;
+      const cacheKey = 'users:public:v1';
 
-      for (const seed of DEFAULT_SEED_PROFILES) {
-        if (!deletedSet.has(seed.id) && seed.role !== 'admin') {
-          profilesMap.set(seed.id, { ...seed });
+      let users: any[] | null = null;
+      if (canUsePublicCache) {
+        const cached = await cacheStore.get<any[]>(cacheKey);
+        if (cached.hit && cached.value) {
+          res.setHeader('X-Cache', `HIT (${cached.source})`);
+          users = cached.value;
         }
       }
 
-      if (supabaseServer) {
-        await ensureServiceAuth();
-        // Column-selective fetch based on viewer privilege
-        const columns = viewer.isAdmin
-          ? 'id, username, email, phone, company_name, company_phone, hq_location, registration_number, document_url, website_url, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, team_members, buyer_data, seller_data, created_at, updated_at'
-          : 'id, username, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
+      if (!users) {
+        res.setHeader('X-Cache', 'MISS');
+        const deletedSet = getDeletedUsers();
+        const overrides = getStoredVerifications();
+        const storedProfiles = getStoredProfiles();
+        const profilesMap = new Map<string, any>();
 
-        const { data, error } = await (supabaseServer.from('profiles') as any).select(columns);
-        if (error) console.warn('Supabase /api/users query warning:', error.message);
-
-        for (const u of data || []) {
-          if (!u || !u.id || deletedSet.has(u.id)) continue;
-          if (u.email && String(u.email).endsWith('@repara.internal')) continue;
-          profilesMap.set(u.id, { ...(profilesMap.get(u.id) || {}), ...u });
+        for (const seed of DEFAULT_SEED_PROFILES) {
+          if (!deletedSet.has(seed.id) && seed.role !== 'admin') {
+            profilesMap.set(seed.id, { ...seed });
+          }
         }
-      }
 
-      for (const [id, stored] of Object.entries(storedProfiles)) {
-        if (!id || deletedSet.has(id)) continue;
-        if (stored.email && String(stored.email).endsWith('@repara.internal')) continue;
-        profilesMap.set(id, { ...(profilesMap.get(id) || {}), ...stored, id });
-      }
+        if (supabaseServer) {
+          await ensureServiceAuth();
+          const columns = viewer.isAdmin
+            ? 'id, username, email, phone, company_name, company_phone, hq_location, registration_number, document_url, website_url, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, team_members, buyer_data, seller_data, created_at, updated_at'
+            : 'id, username, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
 
-      const users = Array.from(profilesMap.values())
-        .map((u) => {
+          const { data, error } = await (supabaseServer.from('profiles') as any).select(columns);
+          if (error) console.warn('Supabase /api/users query warning:', error.message);
+
+          for (const u of data || []) {
+            if (!u || !u.id || deletedSet.has(u.id)) continue;
+            if (u.email && String(u.email).endsWith('@repara.internal')) continue;
+            profilesMap.set(u.id, { ...(profilesMap.get(u.id) || {}), ...u });
+          }
+        }
+
+        for (const [id, stored] of Object.entries(storedProfiles)) {
+          if (!id || deletedSet.has(id)) continue;
+          if (stored.email && String(stored.email).endsWith('@repara.internal')) continue;
+          profilesMap.set(id, { ...(profilesMap.get(id) || {}), ...stored, id });
+        }
+
+        users = Array.from(profilesMap.values()).map((u) => {
           let merged = u;
           if (overrides[u.id]) {
             merged = {
@@ -2456,10 +2532,32 @@ async function startServer() {
           return projectProfile(merged, { uid: viewer.uid, isAdmin: viewer.isAdmin });
         });
 
-      res.json({ users });
+        if (canUsePublicCache) {
+          await cacheStore.set(cacheKey, users, 45);
+        }
+      }
+
+      let filtered = users;
+      if (roleFilter) {
+        filtered = filtered.filter((u) => String(u.role || '').toLowerCase() === roleFilter);
+      }
+      if (searchQ) {
+        filtered = filtered.filter(
+          (u) =>
+            String(u.username || '').toLowerCase().includes(searchQ) ||
+            String(u.company_name || '').toLowerCase().includes(searchQ) ||
+            String(u.hq_location || '').toLowerCase().includes(searchQ)
+        );
+      }
+
+      if (hasExplicitPagination) {
+        const paged = paginateArray(filtered, page, limit);
+        return res.json({ users: paged.items, pagination: paged.pagination });
+      }
+      res.json({ users: filtered, pagination: paginateArray(filtered, 1, Math.max(1, filtered.length)).pagination });
     } catch (err) {
       console.error('Failed to get users:', err instanceof Error ? err.message : 'Query error');
-      res.json({ users: [] });
+      res.json({ users: [], pagination: { page: 1, limit: 30, total: 0, totalPages: 1, hasMore: false } });
     }
   });
 
@@ -2652,6 +2750,10 @@ async function startServer() {
       }
 
       const finalUser = projectProfile(savedStored, { uid: req.uid, isAdmin: req.isAdmin });
+      await Promise.all([
+        cacheStore.invalidatePrefix('users:'),
+        cacheStore.invalidatePrefix('gigs:'),
+      ]);
       res.json({ success: true, user: finalUser });
     } catch (err) {
       console.error('Failed to update profile:', err instanceof Error ? err.message : 'Profile update error');
@@ -2711,6 +2813,7 @@ async function startServer() {
       }
 
       logSecurityEvent('ADMIN_VERIFIED_USER', { targetUserId: userId, status }, req);
+      await Promise.all([cacheStore.invalidatePrefix('users:'), cacheStore.invalidatePrefix('gigs:')]);
       res.json({ success: true, userId, status, isVerified });
     } catch {
       res.status(500).json({ error: 'Failed to update verification status.' });
@@ -2737,6 +2840,7 @@ async function startServer() {
           .eq('id', userId);
       }
       logSecurityEvent('ADMIN_SUSPENDED_USER', { targetUserId: userId, isSuspended }, req);
+      await Promise.all([cacheStore.invalidatePrefix('users:'), cacheStore.invalidatePrefix('gigs:')]);
       res.json({ success: true });
     } catch {
       res.status(500).json({ error: 'Failed to update suspension status.' });
@@ -2761,6 +2865,7 @@ async function startServer() {
         await supabaseServer.from('profiles').delete().eq('id', userId);
       }
       logSecurityEvent('ADMIN_DELETED_USER', { targetUserId: userId }, req);
+      await Promise.all([cacheStore.invalidatePrefix('users:'), cacheStore.invalidatePrefix('gigs:')]);
       res.json({ success: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete user.' });
@@ -2781,16 +2886,22 @@ async function startServer() {
         await supabaseServer.from('gigs').delete().eq('id', gigId);
       }
       logSecurityEvent('ADMIN_DELETED_GIG', { gigId }, req);
+      await cacheStore.invalidatePrefix('gigs:');
       res.json({ success: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete gig.' });
     }
   });
 
-  app.get('/api/admin/all-gigs', requireAdmin, async (_req, res) => {
+  app.get('/api/admin/all-gigs', requireAdmin, async (req, res) => {
     try {
       const gigs = await fetchJoinedGigs();
-      res.json({ gigs });
+      const { page, limit, hasExplicitPagination } = parsePagination(req, 30, 100);
+      if (hasExplicitPagination) {
+        const paged = paginateArray(gigs, page, limit);
+        return res.json({ gigs: paged.items, pagination: paged.pagination });
+      }
+      res.json({ gigs, pagination: paginateArray(gigs, 1, Math.max(1, gigs.length)).pagination });
     } catch {
       res.status(500).json({ error: 'Failed to fetch gigs.' });
     }
@@ -2812,7 +2923,7 @@ async function startServer() {
       description_fr: "Diagnostic et réparation rapides pour toutes les fuites d'eau, canalisations bouchées et chauffe-eau à Douala.",
       price: 5000,
       service_radius: 15,
-      media_url: 'https://images.unsplash.com/photo-1581092335397-9583fe92d232?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1581092335397-9583fe92d232?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 5000, name_en: 'Call-out & Diagnosis', name_fr: 'Déplacement & Diagnostic', deliveryDays: 1, revisions: 0 }],
     },
@@ -2828,7 +2939,7 @@ async function startServer() {
       description_fr: "Diagnostic électrique résidentiel et commercial, configuration d'onduleurs/groupes et réparations à Yaoundé.",
       price: 7500,
       service_radius: 20,
-      media_url: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 7500, name_en: 'Inspection & Minor Fix', name_fr: 'Inspection & Réparation Légère', deliveryDays: 1, revisions: 0 }],
     },
@@ -2844,7 +2955,7 @@ async function startServer() {
       description_fr: 'Service complet de climatisation : nettoyage antibactérien, recharge de gaz fréon et optimisation du refroidissement.',
       price: 10000,
       service_radius: 15,
-      media_url: 'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 10000, name_en: 'AC Full Service', name_fr: 'Entretien Complet Climatiseur', deliveryDays: 1, revisions: 0 }],
     },
@@ -2860,7 +2971,7 @@ async function startServer() {
       description_fr: 'Préparation soignée des murs, traitements anti-humidité et peinture de finition haute qualité à Bamenda.',
       price: 15000,
       service_radius: 25,
-      media_url: 'https://images.unsplash.com/photo-1589939705384-5185137a7f0f?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1589939705384-5185137a7f0f?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 15000, name_en: 'Surface Prep & Paint', name_fr: 'Préparation & Peinture', deliveryDays: 2, revisions: 1 }],
     },
@@ -2876,7 +2987,7 @@ async function startServer() {
       description_fr: "Menuiserie en bois massif (iroko, teck), placards sur mesure et charpentes dans toute la région de l'Ouest.",
       price: 20000,
       service_radius: 30,
-      media_url: 'https://images.unsplash.com/photo-1544816155-12df9643f363?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1544816155-12df9643f363?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 20000, name_en: 'Custom Build / Repair', name_fr: 'Fabrication / Réparation', deliveryDays: 3, revisions: 1 }],
     },
@@ -2892,7 +3003,7 @@ async function startServer() {
       description_fr: 'Portails coulissants blindés, antivols fenêtres et garde-corps en fer forgé à Buéa et Limbé.',
       price: 25000,
       service_radius: 20,
-      media_url: 'https://images.unsplash.com/photo-1504917599217-d4dc5ebe6122?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1504917599217-d4dc5ebe6122?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 25000, name_en: 'Welding & Installation', name_fr: 'Soudure & Pose', deliveryDays: 2, revisions: 1 }],
     },
@@ -2908,7 +3019,7 @@ async function startServer() {
       description_fr: 'Entretien complet de groupes diesel, révision injecteurs et inverseurs de source automatiques à Garoua.',
       price: 30000,
       service_radius: 40,
-      media_url: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 30000, name_en: 'Diagnostic & Full Overhaul', name_fr: 'Diagnostic & Révision', deliveryDays: 2, revisions: 1 }],
     },
@@ -2924,7 +3035,7 @@ async function startServer() {
       description_fr: 'Installations solaires adaptées au climat sahélien, pompage solaire et stockage lithium à Maroua.',
       price: 35000,
       service_radius: 50,
-      media_url: 'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 35000, name_en: 'Solar Setup & Wiring', name_fr: 'Installation Solaire', deliveryDays: 3, revisions: 1 }],
     },
@@ -2940,7 +3051,7 @@ async function startServer() {
       description_fr: "Installation de surpresseurs, châteaux d'eau domestiques et tuyauterie sous pression à Kribi et Ebolowa.",
       price: 12000,
       service_radius: 25,
-      media_url: 'https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 12000, name_en: 'Pump Install & Pipe Fix', name_fr: 'Installation Pompe & Tuyauterie', deliveryDays: 1, revisions: 1 }],
     },
@@ -2956,7 +3067,7 @@ async function startServer() {
       description_fr: 'Électricien qualifié à Bertoua. Schémas unifilaires, mise aux normes et raccordements haute sécurité.',
       price: 8000,
       service_radius: 35,
-      media_url: 'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?w=800&auto=format&fit=crop&q=80',
+      media_url: 'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?w=800&fm=webp&auto=format&fit=crop&q=78',
       media_type: 'image',
       packages: [{ tier: 'basic', price: 8000, name_en: 'Wiring Inspection & Fix', name_fr: 'Inspection & Câblage', deliveryDays: 1, revisions: 0 }],
     },
@@ -2974,7 +3085,7 @@ async function startServer() {
       const { data, error } = await supabaseServer
         .from('gigs')
         .select(
-          '*, seller:profiles!gigs_seller_id_fkey(id, username, company_name, profile_pic, hq_location, bio, skills, website_url, role, is_verified, verification_label, is_suspended, created_at)'
+          'id, seller_id, gig_type, title_en, title_fr, category_en, category_fr, description_en, description_fr, packages, media, media_url, media_type, price, service_radius, reviews, created_at, updated_at, seller:profiles!gigs_seller_id_fkey(id, username, company_name, profile_pic, hq_location, bio, skills, website_url, role, is_verified, verification_label, is_suspended, created_at)'
         );
       if (error) console.warn('Supabase joined gigs warning:', error.message);
 
@@ -3016,10 +3127,47 @@ async function startServer() {
     return Array.from(gigsMap.values());
   }
 
-  app.get('/api/gigs', async (_req, res) => {
+  app.get('/api/gigs', async (req, res) => {
     try {
-      const gigs = await fetchJoinedGigs();
-      res.json({ gigs });
+      const { page, limit, hasExplicitPagination } = parsePagination(req, 24, 100);
+      const searchQ = String(req.query.search || '').trim().toLowerCase();
+      const categoryQ = String(req.query.category || '').trim().toLowerCase();
+      const cacheKey = 'gigs:all:v1';
+
+      let gigs: any[] | null = null;
+      const cached = await cacheStore.get<any[]>(cacheKey);
+      if (cached.hit && cached.value) {
+        res.setHeader('X-Cache', `HIT (${cached.source})`);
+        gigs = cached.value;
+      } else {
+        res.setHeader('X-Cache', 'MISS');
+        gigs = await fetchJoinedGigs();
+        await cacheStore.set(cacheKey, gigs, 45);
+      }
+
+      let filtered = gigs;
+      if (categoryQ) {
+        filtered = filtered.filter(
+          (g) =>
+            String(g.category_en || '').toLowerCase().includes(categoryQ) ||
+            String(g.category_fr || '').toLowerCase().includes(categoryQ)
+        );
+      }
+      if (searchQ) {
+        filtered = filtered.filter(
+          (g) =>
+            String(g.title_en || '').toLowerCase().includes(searchQ) ||
+            String(g.title_fr || '').toLowerCase().includes(searchQ) ||
+            String(g.description_en || '').toLowerCase().includes(searchQ) ||
+            String(g.seller?.username || '').toLowerCase().includes(searchQ)
+        );
+      }
+
+      if (hasExplicitPagination) {
+        const paged = paginateArray(filtered, page, limit);
+        return res.json({ gigs: paged.items, pagination: paged.pagination });
+      }
+      res.json({ gigs: filtered, pagination: paginateArray(filtered, 1, Math.max(1, filtered.length)).pagination });
     } catch {
       const profilesMap = getAllProfilesMap();
       const deletedGigs = getDeletedGigs();
@@ -3027,7 +3175,7 @@ async function startServer() {
         ...g,
         seller: projectSellerSummary(profilesMap.get(g.seller_id)),
       }));
-      res.json({ gigs: safeFallback });
+      res.json({ gigs: safeFallback, pagination: paginateArray(safeFallback, 1, Math.max(1, safeFallback.length)).pagination });
     }
   });
 
@@ -3145,6 +3293,7 @@ async function startServer() {
           await supabaseServer.from('gigs').upsert(payload);
         } catch {}
       }
+      await cacheStore.invalidatePrefix('gigs:');
 
       res.json({ success: true, gig: saved || payload });
     } catch (err) {
@@ -3183,6 +3332,7 @@ async function startServer() {
         await ensureServiceAuth();
         await supabaseServer.from('gigs').delete().eq('id', gigId);
       }
+      await cacheStore.invalidatePrefix('gigs:');
       res.json({ success: true });
     } catch {
       res.status(500).json({ error: 'Failed to delete gig.' });
@@ -3212,7 +3362,7 @@ async function startServer() {
         const { data } = await supabaseServer
           .from('orders')
           .select(
-            '*, buyer:profiles!orders_buyer_id_fkey(id, username, company_name), seller:profiles!orders_seller_id_fkey(id, username, company_name), gig:gigs!orders_gig_id_fkey(id, title_en, title_fr, media, media_url, price, packages)'
+            'id, buyer_id, seller_id, gig_id, status, is_buyer_confirmed, expected_delivery_time, price, package_tier, package_name_en, package_name_fr, delivery_days, created_at, completed_at, buyer:profiles!orders_buyer_id_fkey(id, username, company_name), seller:profiles!orders_seller_id_fkey(id, username, company_name), gig:gigs!orders_gig_id_fkey(id, title_en, title_fr, media, media_url, price, packages)'
           )
           .or(`buyer_id.eq.${userId},seller_id.eq.${userId}`);
         for (const o of data || []) {
@@ -3228,31 +3378,38 @@ async function startServer() {
       }
 
       const gigsMap = new Map(Object.entries(getStoredGigs()));
-      const result = Array.from(ordersMap.values()).map((o: any) => {
-        const buyer = o.buyer || profilesMap.get(o.buyer_id);
-        const seller = o.seller || profilesMap.get(o.seller_id);
-        const gig = o.gig || gigsMap.get(o.gig_id);
-        return {
-          id: o.id,
-          buyerId: o.buyer_id,
-          sellerId: o.seller_id,
-          gigId: o.gig_id,
-          status: o.status,
-          isBuyerConfirmed: Boolean(o.is_buyer_confirmed),
-          expectedDeliveryTime: o.expected_delivery_time,
-          createdAt: o.created_at,
-          completedAt: o.completed_at,
-          price: Number(o.price || gig?.price || 5000),
-          buyerName: buyer?.username || buyer?.company_name || '',
-          sellerName: seller?.username || seller?.company_name || '',
-          gigTitleEn: gig?.title_en || o.package_name_en || '',
-          gigTitleFr: gig?.title_fr || o.package_name_fr || '',
-          gigMediaUrl: gig?.media_url || gig?.media?.[0]?.url || '',
-          gigPrice: Number(gig?.price || o.price || 5000),
-        };
-      });
+      const result = Array.from(ordersMap.values())
+        .map((o: any) => {
+          const buyer = o.buyer || profilesMap.get(o.buyer_id);
+          const seller = o.seller || profilesMap.get(o.seller_id);
+          const gig = o.gig || gigsMap.get(o.gig_id);
+          return {
+            id: o.id,
+            buyerId: o.buyer_id,
+            sellerId: o.seller_id,
+            gigId: o.gig_id,
+            status: o.status,
+            isBuyerConfirmed: Boolean(o.is_buyer_confirmed),
+            expectedDeliveryTime: o.expected_delivery_time,
+            createdAt: o.created_at,
+            completedAt: o.completed_at,
+            price: Number(o.price || gig?.price || 5000),
+            buyerName: buyer?.username || buyer?.company_name || '',
+            sellerName: seller?.username || seller?.company_name || '',
+            gigTitleEn: gig?.title_en || o.package_name_en || '',
+            gigTitleFr: gig?.title_fr || o.package_name_fr || '',
+            gigMediaUrl: gig?.media_url || gig?.media?.[0]?.url || '',
+            gigPrice: Number(gig?.price || o.price || 5000),
+          };
+        })
+        .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
-      res.json({ orders: result });
+      const { page, limit, hasExplicitPagination } = parsePagination(req, 25, 100);
+      if (hasExplicitPagination) {
+        const paged = paginateArray(result, page, limit);
+        return res.json({ orders: paged.items, pagination: paged.pagination });
+      }
+      res.json({ orders: result, pagination: paginateArray(result, 1, Math.max(1, result.length)).pagination });
     } catch {
       res.status(500).json({ error: 'Failed to load orders.' });
     }
@@ -3284,7 +3441,7 @@ async function startServer() {
       let gig = storedGigs[gigId] || DEFAULT_SEED_GIGS.find((g) => g.id === gigId);
       if (!gig && supabaseServer) {
         await ensureServiceAuth();
-        const { data } = await supabaseServer.from('gigs').select('*').eq('id', gigId).maybeSingle();
+        const { data } = await supabaseServer.from('gigs').select('id, seller_id, price, packages').eq('id', gigId).maybeSingle();
         gig = data;
       }
       if (!gig) {
@@ -3398,7 +3555,7 @@ async function startServer() {
         const { data } = await supabaseServer
           .from('orders')
           .select(
-            '*, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
+            'id, buyer_id, seller_id, status, is_buyer_confirmed, completed_at, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
           )
           .eq('id', orderId)
           .maybeSingle();
@@ -3441,22 +3598,26 @@ async function startServer() {
         await supabaseServer.from('orders').update(updates).eq('id', orderId);
       }
 
-      // Send notification via joined buyer/seller emails (single query!)
+      // Enqueue order notification emails on background queue so response is instant
       const profilesMap = getAllProfilesMap();
       const buyer = order.buyer || profilesMap.get(order.buyer_id);
       const seller = order.seller || profilesMap.get(order.seller_id);
       if (status === 'delivered' && buyer?.email) {
-        await sendViaResend(
-          buyer.email,
-          `Order Delivered - ${sanitizeString(orderId, 60)}`,
-          `<h2>Order Delivered</h2><p>Specialist <b>${escapeHtml(seller?.username || 'Specialist')}</b> marked your order as delivered.</p>`
-        ).catch(() => {});
+        backgroundQueue.enqueue('order-delivered-email', () =>
+          sendViaResend(
+            buyer.email,
+            `Order Delivered - ${sanitizeString(orderId, 60)}`,
+            `<h2>Order Delivered</h2><p>Specialist <b>${escapeHtml(seller?.username || 'Specialist')}</b> marked your order as delivered.</p>`
+          )
+        );
       } else if (status === 'completed' && seller?.email) {
-        await sendViaResend(
-          seller.email,
-          `Order Completed - ${sanitizeString(orderId, 60)}`,
-          `<h2>Order Completed</h2><p><b>${escapeHtml(buyer?.username || 'Buyer')}</b> confirmed delivery and completed the order.</p>`
-        ).catch(() => {});
+        backgroundQueue.enqueue('order-completed-email', () =>
+          sendViaResend(
+            seller.email,
+            `Order Completed - ${sanitizeString(orderId, 60)}`,
+            `<h2>Order Completed</h2><p><b>${escapeHtml(buyer?.username || 'Buyer')}</b> confirmed delivery and completed the order.</p>`
+          )
+        );
       }
 
       res.json({ success: true });
@@ -3473,62 +3634,79 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid provider identifier.' });
         return;
       }
-      const profilesMap = getAllProfilesMap();
-      const reviewMap = new Map<string, any>();
+      const cacheKey = `reviews:${providerId}:v1`;
+      let allReviews: any[] | null = null;
+      const cached = await cacheStore.get<any[]>(cacheKey);
+      if (cached.hit && cached.value) {
+        res.setHeader('X-Cache', `HIT (${cached.source})`);
+        allReviews = cached.value;
+      } else {
+        res.setHeader('X-Cache', 'MISS');
+        const profilesMap = getAllProfilesMap();
+        const reviewMap = new Map<string, any>();
 
-      if (supabaseServer) {
-        await ensureServiceAuth();
-        const { data } = await supabaseServer
-          .from('reviews')
-          .select(
-            '*, reviewer:profiles!reviews_reviewer_id_fkey(id, username, company_name, profile_pic, is_verified, verification_label)'
-          )
-          .eq('reviewee_id', providerId)
-          .order('timestamp', { ascending: false });
+        if (supabaseServer) {
+          await ensureServiceAuth();
+          const { data } = await supabaseServer
+            .from('reviews')
+            .select(
+              'id, order_id, reviewer_id, reviewee_id, rating, comment, is_anonymous, timestamp, created_at, reviewer:profiles!reviews_reviewer_id_fkey(id, username, company_name, profile_pic, is_verified, verification_label)'
+            )
+            .eq('reviewee_id', providerId)
+            .order('timestamp', { ascending: false });
 
-        for (const r of data || []) {
-          const rev = r.reviewer || profilesMap.get(r.reviewer_id);
-          reviewMap.set(r.id, {
-            id: r.id,
-            orderId: r.order_id,
-            reviewerId: r.reviewer_id,
-            revieweeId: r.reviewee_id,
-            rating: Number(r.rating),
-            comment: r.comment || '',
-            isAnonymous: Boolean(r.is_anonymous),
-            timestamp: r.timestamp || r.created_at,
-            reviewerName: r.is_anonymous ? 'Anonymous Client' : rev?.username || rev?.company_name || 'Verified Client',
-            reviewerPic: r.is_anonymous
-              ? 'https://ui-avatars.com/api/?name=A&background=5C3A24&color=FAF3E7'
-              : rev?.profile_pic || 'https://ui-avatars.com/api/?name=U&background=5C3A24&color=FAF3E7',
-            isVerifiedClient: Boolean(rev?.is_verified),
-          });
+          for (const r of data || []) {
+            const rev = r.reviewer || profilesMap.get(r.reviewer_id);
+            reviewMap.set(r.id, {
+              id: r.id,
+              orderId: r.order_id,
+              reviewerId: r.reviewer_id,
+              revieweeId: r.reviewee_id,
+              rating: Number(r.rating),
+              comment: r.comment || '',
+              isAnonymous: Boolean(r.is_anonymous),
+              timestamp: r.timestamp || r.created_at,
+              reviewerName: r.is_anonymous ? 'Anonymous Client' : rev?.username || rev?.company_name || 'Verified Client',
+              reviewerPic: r.is_anonymous
+                ? 'https://ui-avatars.com/api/?name=A&background=5C3A24&color=FAF3E7'
+                : rev?.profile_pic || 'https://ui-avatars.com/api/?name=U&background=5C3A24&color=FAF3E7',
+              isVerifiedClient: Boolean(rev?.is_verified),
+            });
+          }
         }
+
+        const localReviews = readJsonFile<any[]>(REVIEWS_FILE, []);
+        for (const r of localReviews) {
+          if (r.reviewee_id === providerId && !reviewMap.has(r.id)) {
+            const rev = profilesMap.get(r.reviewer_id);
+            reviewMap.set(r.id, {
+              id: r.id,
+              orderId: r.order_id,
+              reviewerId: r.reviewer_id,
+              revieweeId: r.reviewee_id,
+              rating: Number(r.rating),
+              comment: r.comment || '',
+              isAnonymous: Boolean(r.is_anonymous),
+              timestamp: r.timestamp,
+              reviewerName: r.is_anonymous ? 'Anonymous Client' : rev?.username || rev?.company_name || 'Verified Client',
+              reviewerPic: r.is_anonymous
+                ? 'https://ui-avatars.com/api/?name=A&background=5C3A24&color=FAF3E7'
+                : rev?.profile_pic || 'https://ui-avatars.com/api/?name=U&background=5C3A24&color=FAF3E7',
+              isVerifiedClient: Boolean(rev?.is_verified),
+            });
+          }
+        }
+
+        allReviews = Array.from(reviewMap.values());
+        await cacheStore.set(cacheKey, allReviews, 60);
       }
 
-      const localReviews = readJsonFile<any[]>(REVIEWS_FILE, []);
-      for (const r of localReviews) {
-        if (r.reviewee_id === providerId && !reviewMap.has(r.id)) {
-          const rev = profilesMap.get(r.reviewer_id);
-          reviewMap.set(r.id, {
-            id: r.id,
-            orderId: r.order_id,
-            reviewerId: r.reviewer_id,
-            revieweeId: r.reviewee_id,
-            rating: Number(r.rating),
-            comment: r.comment || '',
-            isAnonymous: Boolean(r.is_anonymous),
-            timestamp: r.timestamp,
-            reviewerName: r.is_anonymous ? 'Anonymous Client' : rev?.username || rev?.company_name || 'Verified Client',
-            reviewerPic: r.is_anonymous
-              ? 'https://ui-avatars.com/api/?name=A&background=5C3A24&color=FAF3E7'
-              : rev?.profile_pic || 'https://ui-avatars.com/api/?name=U&background=5C3A24&color=FAF3E7',
-            isVerifiedClient: Boolean(rev?.is_verified),
-          });
-        }
+      const { page, limit, hasExplicitPagination } = parsePagination(req, 20, 100);
+      if (hasExplicitPagination) {
+        const paged = paginateArray(allReviews, page, limit);
+        return res.json({ reviews: paged.items, pagination: paged.pagination });
       }
-
-      res.json({ reviews: Array.from(reviewMap.values()) });
+      res.json({ reviews: allReviews, pagination: paginateArray(allReviews, 1, Math.max(1, allReviews.length)).pagination });
     } catch {
       res.json({ reviews: [] });
     }
@@ -3563,7 +3741,7 @@ async function startServer() {
         let matchedOrder = ordersStore[cleanOrderId];
         if (!matchedOrder && supabaseServer) {
           await ensureServiceAuth();
-          const { data } = await supabaseServer.from('orders').select('*').eq('id', cleanOrderId).maybeSingle();
+          const { data } = await supabaseServer.from('orders').select('id, buyer_id, seller_id').eq('id', cleanOrderId).maybeSingle();
           matchedOrder = data;
         }
         if (
@@ -3596,6 +3774,7 @@ async function startServer() {
         await ensureServiceAuth();
         await supabaseServer.from('reviews').insert(reviewRecord);
       }
+      await cacheStore.invalidatePrefix(`reviews:${revieweeId}`);
 
       res.json({ success: true, review: reviewRecord });
     } catch {
@@ -3623,7 +3802,7 @@ async function startServer() {
         const { data } = await supabaseServer
           .from('messages')
           .select(
-            '*, sender:profiles!messages_sender_id_fkey(id, username, company_name, profile_pic), receiver:profiles!messages_receiver_id_fkey(id, username, company_name, profile_pic)'
+            'id, sender_id, receiver_id, gig_id, text, is_read, timestamp, sender:profiles!messages_sender_id_fkey(id, username, company_name, profile_pic), receiver:profiles!messages_receiver_id_fkey(id, username, company_name, profile_pic)'
           )
           .or(`sender_id.eq.${userId},receiver_id.eq.${userId}`)
           .order('timestamp', { ascending: true });
@@ -3668,7 +3847,13 @@ async function startServer() {
         }
       }
 
-      res.json({ messages: Array.from(msgMap.values()) });
+      const allMsgs = Array.from(msgMap.values());
+      const { page, limit, hasExplicitPagination } = parsePagination(req, 50, 200);
+      if (hasExplicitPagination) {
+        const paged = paginateArray(allMsgs, page, limit);
+        return res.json({ messages: paged.items, pagination: paged.pagination });
+      }
+      res.json({ messages: allMsgs, pagination: paginateArray(allMsgs, 1, Math.max(1, allMsgs.length)).pagination });
     } catch {
       res.json({ messages: [] });
     }
@@ -3725,7 +3910,7 @@ async function startServer() {
         await ensureServiceAuth();
         const { data } = await supabaseServer
           .from('notifications')
-          .select('*')
+          .select('id, user_id, type, text_en, text_fr, is_read, link, metadata, timestamp')
           .eq('user_id', userId)
           .order('timestamp', { ascending: false });
         if (data) list.push(...data);
@@ -3735,7 +3920,12 @@ async function startServer() {
       for (const n of local) {
         if (!seen.has(n.id)) list.push(n);
       }
-      res.json({ notifications: list });
+      const { page, limit, hasExplicitPagination } = parsePagination(req, 30, 100);
+      if (hasExplicitPagination) {
+        const paged = paginateArray(list, page, limit);
+        return res.json({ notifications: paged.items, pagination: paged.pagination });
+      }
+      res.json({ notifications: list, pagination: paginateArray(list, 1, Math.max(1, list.length)).pagination });
     } catch {
       res.json({ notifications: [] });
     }
@@ -4021,17 +4211,111 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
   });
 
   // ==========================================
-  // 20. VITE INTEGRATION & STATIC FILES
+  // 19B. REAL USER MONITORING (RUM) & PERFORMANCE OBSERVABILITY
   // ==========================================
+  const rumLimiter = rateLimit({ windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false });
+
+  app.post('/api/rum', rumLimiter, (req, res) => {
+    const body = req.body;
+    const items = Array.isArray(body?.metrics) ? body.metrics : Array.isArray(body) ? body : [body];
+    const allowedMetrics = new Set(['LCP', 'INP', 'CLS', 'FCP', 'TTFB']);
+
+    for (const item of items.slice(0, 10)) {
+      if (!item || typeof item !== 'object') continue;
+      const metric = String(item.metric || '').toUpperCase();
+      const val = Number(item.value);
+      if (!allowedMetrics.has(metric) || !Number.isFinite(val) || val < 0 || val > 120_000) continue;
+      const rating =
+        item.rating === 'poor' || item.rating === 'needs-improvement' || item.rating === 'good'
+          ? item.rating
+          : 'good';
+      recordRumMetric({
+        metric: metric as 'LCP' | 'INP' | 'CLS' | 'FCP' | 'TTFB',
+        value: val,
+        rating,
+        path: sanitizeString(String(item.path || '/'), 120),
+        effectiveType: sanitizeString(String(item.effectiveType || ''), 16) || undefined,
+        deviceMemory: Number.isFinite(Number(item.deviceMemory)) ? Number(item.deviceMemory) : undefined,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    res.status(202).json({ ok: true });
+  });
+
+  app.get('/api/admin/performance', requireAdmin, (_req, res) => {
+    res.json({
+      rum: getRumSummary(),
+      telemetry: getTelemetrySummary(),
+      cache: cacheStore.stats,
+      queue: backgroundQueue.stats,
+      pool: getPoolTelemetry(),
+      process: {
+        pid: process.pid,
+        uptimeSeconds: Math.round(process.uptime()),
+        memoryMb: Math.round((process.memoryUsage().rss / (1024 * 1024)) * 10) / 10,
+      },
+    });
+  });
+
+  // ==========================================
+  // 20. VITE INTEGRATION, SSR SHELL & STATIC FILES
+  // ==========================================
+  const isHtmlPageRequest = (req: express.Request) => {
+    if (req.method !== 'GET') return false;
+    const p = req.path;
+    if (p.startsWith('/api/') || p.startsWith('/@') || p.startsWith('/node_modules/') || p.startsWith('/src/')) return false;
+    if (/\.[a-z0-9]{2,6}$/i.test(p) && !p.endsWith('.html')) return false;
+    const accept = String(req.headers.accept || '');
+    return !accept || accept.includes('text/html') || accept.includes('*/*');
+  };
+
+  async function buildSsrBootstrapData(reqPath: string) {
+    try {
+      if (reqPath === '/' || reqPath.startsWith('/marketplace')) {
+        const cached = await cacheStore.get<any[]>('gigs:all:v1');
+        const list = cached.value || DEFAULT_SEED_GIGS.slice(0, 6);
+        return {
+          totalGigs: list.length,
+          gigs: list.slice(0, 6).map((g: any) => ({
+            id: g.id,
+            title_en: g.title_en,
+            title_fr: g.title_fr,
+            category_en: g.category_en,
+            category_fr: g.category_fr,
+            price: g.price,
+            media_url: g.media_url,
+          })),
+        };
+      }
+    } catch {}
+    return {};
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       configFile: path.resolve(process.cwd(), 'vite.config.ts'),
       server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+    app.get('/{*splat}', async (req, res, next) => {
+      if (!isHtmlPageRequest(req)) return next();
+      try {
+        const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const ssrData = await buildSsrBootstrapData(req.path);
+        const ssrHtml = injectSsrShellIntoHtml(transformed, req.path, ssrData);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(ssrHtml);
+      } catch (e) {
+        next(e);
+      }
+    });
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    const cachedDistIndexHtml = fs.existsSync(path.join(distPath, 'index.html'))
+      ? fs.readFileSync(path.join(distPath, 'index.html'), 'utf-8')
+      : '';
+
     app.use((req, res, next) => {
       const p = req.path.toLowerCase();
       if (p.endsWith('.map') || p.endsWith('.cjs') || p.startsWith('/.vite')) {
@@ -4039,8 +4323,13 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
       }
       next();
     });
-    app.use(express.static(distPath, { dotfiles: 'ignore', index: false }));
-    app.get('/{*splat}', (_req, res) => {
+    app.use(express.static(distPath, { dotfiles: 'ignore', index: false, maxAge: '1y', immutable: true }));
+    app.get('/{*splat}', async (req, res) => {
+      if (cachedDistIndexHtml) {
+        const ssrData = await buildSsrBootstrapData(req.path);
+        const ssrHtml = injectSsrShellIntoHtml(cachedDistIndexHtml, req.path, ssrData);
+        return res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').end(ssrHtml);
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -4053,8 +4342,25 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
   });
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Security Hardened] Server running on http://localhost:${PORT}`);
+    console.log(`[Repara Server pid=${process.pid}] Running on http://localhost:${PORT}`);
   });
 }
 
-startServer();
+const rawClusterWorkers = (process.env.CLUSTER_WORKERS || '').trim().toLowerCase();
+const requestedWorkers =
+  rawClusterWorkers === 'auto'
+    ? Math.max(1, Math.min(4, os.cpus().length))
+    : Math.max(1, Number(rawClusterWorkers) || 1);
+
+if (requestedWorkers > 1 && cluster.isPrimary) {
+  console.log(`[Load Balancer Primary] Spawning ${requestedWorkers} worker instances on port 3000`);
+  for (let i = 0; i < requestedWorkers; i += 1) {
+    cluster.fork();
+  }
+  cluster.on('exit', (worker) => {
+    console.warn(`[Load Balancer Primary] Worker pid=${worker.process.pid} exited; respawning...`);
+    cluster.fork();
+  });
+} else {
+  startServer();
+}

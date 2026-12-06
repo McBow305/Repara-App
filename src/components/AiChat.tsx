@@ -123,8 +123,8 @@ export const AiChat = ({ onClose }: { onClose: () => void }) => {
           <div className="flex justify-start">
             <div className="max-w-[80%] rounded-2xl px-4 py-3 bg-white border border-coffee/10 text-coffee shadow-sm rounded-tl-sm flex gap-1">
               <span className="w-1.5 h-1.5 bg-coffee/40 rounded-full animate-bounce"></span>
-              <span className="w-1.5 h-1.5 bg-coffee/40 rounded-full animate-bounce" style={{animationDelay: '0.2s'}}></span>
-              <span className="w-1.5 h-1.5 bg-coffee/40 rounded-full animate-bounce" style={{animationDelay: '0.4s'}}></span>
+              <span className="w-1.5 h-1.5 bg-coffee/40 rounded-full animate-bounce [animation-delay:0.2s]"></span>
+              <span className="w-1.5 h-1.5 bg-coffee/40 rounded-full animate-bounce [animation-delay:0.4s]"></span>
             </div>
           </div>
         )}

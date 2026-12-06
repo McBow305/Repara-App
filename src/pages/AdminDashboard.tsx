@@ -3,10 +3,13 @@ import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { User, ServiceGig } from '../services/types';
 import { backend } from '../services/backend';
-import { Check, X, ShieldAlert, FileText, Trash2, Ban, Download, ArrowUpDown, Verified, Layers, Eye, ExternalLink } from 'lucide-react';
+import { Check, X, ShieldAlert, FileText, Trash2, Ban, Download, ArrowUpDown, Verified, Layers, Eye, Activity, RefreshCw } from 'lucide-react';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
 import { usePageSeo } from '../utils/seo';
 import { safeMediaSrc } from '../utils/urlSafety';
+import { OptimizedImage } from '../components/OptimizedImage';
+import { AdminTableSkeleton } from '../components/Skeletons';
+import { useDebouncedValue } from '../utils/usePerformance';
 
 function csvSafeCell(value: unknown): string {
   const str = String(value ?? '').replace(/"/g, '""');
@@ -32,9 +35,16 @@ export const AdminDashboard = () => {
   const [inspectUser, setInspectUser] = useState<User | null>(null);
   const [deleteGigTarget, setDeleteGigTarget] = useState<ServiceGig | null>(null);
 
-  // Tabs
-  const [mainTab, setMainTab] = useState<'individual' | 'business' | 'gigs'>('individual');
+  // Tabs & Pagination
+  const [mainTab, setMainTab] = useState<'individual' | 'business' | 'gigs' | 'performance'>('individual');
   const [activeTab, setActiveTab] = useState<'pending' | 'verified' | 'not verified' | 'all'>('all');
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersHasMore, setUsersHasMore] = useState(false);
+  const [gigsPage, setGigsPage] = useState(1);
+  const [gigsHasMore, setGigsHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [perfMetrics, setPerfMetrics] = useState<any | null>(null);
+  const [perfRefreshing, setPerfRefreshing] = useState(false);
 
   // Suspension & Deletion Modals
   const [suspendModalOpen, setSuspendModalOpen] = useState(false);
@@ -48,6 +58,7 @@ export const AdminDashboard = () => {
 
   // Search & Sorting
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
   const [sortField, setSortField] = useState<'dateJoined' | 'verificationStatus' | 'suspensionState'>('dateJoined');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
@@ -59,12 +70,18 @@ export const AdminDashboard = () => {
     
     const fetchData = async () => {
       try {
-        const [allUsers, allGigs] = await Promise.all([
-          backend.getUsers(),
-          backend.getAllGigsAdmin(),
+        const [uRes, gRes, perf] = await Promise.all([
+          backend.getUsersPage(1, 50),
+          backend.getAllGigsAdminPage(1, 50),
+          backend.getAdminPerformanceMetrics(),
         ]);
-        setUsers(allUsers.filter(u => u.role !== 'admin'));
-        setGigs(allGigs);
+        setUsers(uRes.items.filter(u => u.role !== 'admin'));
+        setUsersPage(1);
+        setUsersHasMore(uRes.hasMore);
+        setGigs(gRes.items);
+        setGigsPage(1);
+        setGigsHasMore(gRes.hasMore);
+        setPerfMetrics(perf);
       } catch (err) {
         console.error('Failed to load admin data:', err);
       } finally {
@@ -74,20 +91,59 @@ export const AdminDashboard = () => {
     fetchData();
   }, [user, navigate]);
 
+  const handleLoadMoreUsers = async () => {
+    if (loadingMore || !usersHasMore) return;
+    setLoadingMore(true);
+    try {
+      const next = usersPage + 1;
+      const res = await backend.getUsersPage(next, 50);
+      setUsers(prev => [...prev, ...res.items.filter(u => u.role !== 'admin')]);
+      setUsersPage(next);
+      setUsersHasMore(res.hasMore);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const handleLoadMoreGigs = async () => {
+    if (loadingMore || !gigsHasMore) return;
+    setLoadingMore(true);
+    try {
+      const next = gigsPage + 1;
+      const res = await backend.getAllGigsAdminPage(next, 50);
+      setGigs(prev => [...prev, ...res.items]);
+      setGigsPage(next);
+      setGigsHasMore(res.hasMore);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  const refreshPerformanceMetrics = async () => {
+    setPerfRefreshing(true);
+    try {
+      const perf = await backend.getAdminPerformanceMetrics();
+      setPerfMetrics(perf);
+    } finally {
+      setPerfRefreshing(false);
+    }
+  };
+
   const usersById = useMemo(() => {
     const map = new Map<string, User>();
     for (const u of users) map.set(u.id, u);
     return map;
   }, [users]);
 
-  if (!user || user.role !== 'admin' || loading) return null;
+  if (!user || user.role !== 'admin') return null;
+  if (loading) return <AdminTableSkeleton />;
 
   const filteredUsers = [...users].filter(u => {
     if (u.role !== mainTab) return false;
     if (activeTab !== 'all' && u.verificationLabel !== activeTab) return false;
     
-    if (searchQuery) {
-      const query = searchQuery.toLowerCase();
+    if (debouncedSearchQuery) {
+      const query = debouncedSearchQuery.toLowerCase();
       const name = (u.role === 'business' ? u.companyName : u.username) || '';
       const displayId = (u.role === 'business' ? u.email : u.phone) || '';
       return name.toLowerCase().includes(query) || displayId.toLowerCase().includes(query);
@@ -114,8 +170,8 @@ export const AdminDashboard = () => {
   });
 
   const filteredGigs = [...gigs].filter(g => {
-    if (!searchQuery) return true;
-    const q = searchQuery.toLowerCase();
+    if (!debouncedSearchQuery) return true;
+    const q = debouncedSearchQuery.toLowerCase();
     const title = (g.title_en + ' ' + g.title_fr).toLowerCase();
     const cat = (g.category_en + ' ' + g.category_fr).toLowerCase();
     const seller = usersById.get(g.sellerId) || g.seller;
@@ -153,27 +209,25 @@ export const AdminDashboard = () => {
 
   const handleVerify = async (userId: string, targetStatus: 'verified' | 'not verified' | 'rejected') => {
     const isApproved = targetStatus === 'verified';
-    await backend.verifyUser(userId, targetStatus);
-    
-    setUsers(prev => prev.map(u => {
-      if (u.id === userId) {
-        return { 
-          ...u, 
-          verificationLabel: targetStatus, 
-          isVerified: isApproved,
-          selfieVideo: isApproved ? '' : u.selfieVideo 
-        };
-      }
-      return u;
-    }));
-    
+    const prevUsers = users;
+    const prevInspect = inspectUser;
+    const applyPatch = (u: User): User =>
+      u.id === userId
+        ? { ...u, verificationLabel: targetStatus, isVerified: isApproved, selfieVideo: isApproved ? '' : u.selfieVideo }
+        : u;
+
+    // Optimistic update before server responds
+    setUsers(prev => prev.map(applyPatch));
     if (inspectUser?.id === userId) {
-      setInspectUser(prev => prev ? { 
-        ...prev, 
-        verificationLabel: targetStatus, 
-        isVerified: isApproved,
-        selfieVideo: isApproved ? '' : prev.selfieVideo 
-      } : null);
+      setInspectUser(prev => (prev ? applyPatch(prev) : null));
+    }
+
+    try {
+      await backend.verifyUser(userId, targetStatus);
+    } catch (err) {
+      console.error('Verification failed, rolling back:', err);
+      setUsers(prevUsers);
+      setInspectUser(prevInspect);
     }
   };
 
@@ -189,24 +243,47 @@ export const AdminDashboard = () => {
 
   const confirmSuspend = async () => {
     if (suspendTarget && suspendReason.trim() !== "") {
-      await backend.suspendUser(suspendTarget, suspendReason);
-      setUsers(prev => prev.map(u => u.id === suspendTarget ? { ...u, isSuspended: true, suspensionReason: suspendReason } : u));
-      if (inspectUser?.id === suspendTarget) {
-        setInspectUser(prev => prev ? { ...prev, isSuspended: true, suspensionReason: suspendReason } : null);
+      const targetId = suspendTarget;
+      const reasonText = suspendReason;
+      const prevUsers = users;
+      const prevInspect = inspectUser;
+
+      setUsers(prev => prev.map(u => u.id === targetId ? { ...u, isSuspended: true, suspensionReason: reasonText } : u));
+      if (inspectUser?.id === targetId) {
+        setInspectUser(prev => prev ? { ...prev, isSuspended: true, suspensionReason: reasonText } : null);
       }
       setSuspendModalOpen(false);
       setSuspendTarget(null);
+
+      try {
+        await backend.suspendUser(targetId, reasonText);
+      } catch (err) {
+        console.error('Suspend failed, rolling back:', err);
+        setUsers(prevUsers);
+        setInspectUser(prevInspect);
+      }
     }
   };
 
   const confirmUnsuspend = async () => {
     if (unsuspendTarget) {
-      await backend.unsuspendUser(unsuspendTarget);
-      setUsers(prev => prev.map(u => u.id === unsuspendTarget ? { ...u, isSuspended: false, suspensionReason: undefined } : u));
-      if (inspectUser?.id === unsuspendTarget) {
+      const targetId = unsuspendTarget;
+      const prevUsers = users;
+      const prevInspect = inspectUser;
+
+      setUsers(prev => prev.map(u => u.id === targetId ? { ...u, isSuspended: false, suspensionReason: undefined } : u));
+      if (inspectUser?.id === targetId) {
         setInspectUser(prev => prev ? { ...prev, isSuspended: false, suspensionReason: undefined } : null);
       }
       setUnsuspendTarget(null);
+
+      try {
+        await backend.unsuspendUser(targetId);
+      } catch (err) {
+        console.error('Unsuspend failed, rolling back:', err);
+        setUsers(prevUsers);
+        setInspectUser(prevInspect);
+      }
     }
   };
 
@@ -217,22 +294,42 @@ export const AdminDashboard = () => {
 
   const confirmDelete = async () => {
     if (deleteTarget) {
-      await backend.deleteUser(deleteTarget);
-      setUsers(prev => prev.filter(u => u.id !== deleteTarget));
-      setGigs(prev => prev.filter(g => g.sellerId !== deleteTarget));
-      if (inspectUser?.id === deleteTarget) {
+      const targetId = deleteTarget;
+      const prevUsers = users;
+      const prevGigs = gigs;
+      const prevInspect = inspectUser;
+
+      setUsers(prev => prev.filter(u => u.id !== targetId));
+      setGigs(prev => prev.filter(g => g.sellerId !== targetId));
+      if (inspectUser?.id === targetId) {
         setInspectUser(null);
       }
       setDeleteModalOpen(false);
       setDeleteTarget(null);
+
+      try {
+        await backend.deleteUser(targetId);
+      } catch (err) {
+        console.error('Delete user failed, rolling back:', err);
+        setUsers(prevUsers);
+        setGigs(prevGigs);
+        setInspectUser(prevInspect);
+      }
     }
   };
 
   const confirmDeleteGig = async () => {
     if (deleteGigTarget) {
-      await backend.deleteGig(deleteGigTarget.id);
-      setGigs(prev => prev.filter(g => g.id !== deleteGigTarget.id));
+      const target = deleteGigTarget;
+      const prevGigs = gigs;
+      setGigs(prev => prev.filter(g => g.id !== target.id));
       setDeleteGigTarget(null);
+      try {
+        await backend.deleteGig(target.id);
+      } catch (err) {
+        console.error('Delete gig failed, rolling back:', err);
+        setGigs(prevGigs);
+      }
     }
   };
 
@@ -261,7 +358,7 @@ export const AdminDashboard = () => {
              </div>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            {mainTab !== 'gigs' && (
+            {(mainTab === 'individual' || mainTab === 'business') && (
               <button 
                 onClick={handleDownloadCSV}
                 className="px-3 sm:px-4 py-1.5 sm:py-2 border border-gold text-gold rounded-lg hover:bg-gold hover:text-coffee-dark transition-colors text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 font-bold"
@@ -311,12 +408,20 @@ export const AdminDashboard = () => {
             <span className="hidden sm:inline">Marketplace</span> Gigs
             <span className="bg-white/10 text-cream text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full">{gigs.length}</span>
           </button>
+          <button 
+            onClick={() => { setMainTab('performance'); refreshPerformanceMetrics(); }}
+            className={`flex-1 min-w-[90px] py-2.5 sm:py-4 text-xs sm:text-base md:text-lg font-bold rounded-t-xl sm:rounded-t-2xl transition-colors border-b-4 flex items-center justify-center gap-1 sm:gap-2 ${mainTab === 'performance' ? 'bg-espresso border-gold text-gold' : 'bg-espresso/40 border-transparent text-cream/50 hover:bg-espresso hover:text-cream'}`}
+            aria-selected={mainTab === 'performance'}
+          >
+            <Activity size={15} />
+            <span>Perf &amp; RUM</span>
+          </button>
         </div>
 
         {/* Content Container */}
         <div className="bg-espresso rounded-2xl border border-cream/10 p-3 sm:p-6 shadow-xl">
           
-          {/* Filter Bar */}
+          {mainTab !== 'performance' && (
           <div className="flex flex-col md:flex-row md:items-center justify-between mb-6 gap-4">
             <h2 className="text-lg font-medium flex items-center gap-2">
               {mainTab === 'individual' && 'Individual Specialists & Seekers'}
@@ -364,9 +469,10 @@ export const AdminDashboard = () => {
               )}
             </div>
           </div>
+          )}
 
           {/* User Table (for Individual & Business) */}
-          {mainTab !== 'gigs' && (
+          {(mainTab === 'individual' || mainTab === 'business') && (
             filteredUsers.length === 0 ? (
               <div className="text-center py-12 border border-dashed border-cream/10 rounded-xl text-cream/40">
                 No users found for this filter.
@@ -404,7 +510,14 @@ export const AdminDashboard = () => {
                       <tr key={u.id} className="border-b border-cream/5 hover:bg-white/5 transition-colors">
                         <td className="py-4 pl-4 flex items-center gap-3">
                            <div className="relative">
-                             <img src={u.profilePic || 'https://via.placeholder.com/40'} className="w-10 h-10 rounded-full object-cover border border-cream/10" alt={u.username || u.companyName || 'avatar'} />
+                             <OptimizedImage
+                               src={u.profilePic}
+                               fallbackName={u.username || u.companyName || 'User'}
+                               className="w-10 h-10 rounded-full object-cover border border-cream/10"
+                               alt={u.username || u.companyName || 'avatar'}
+                               width={40}
+                               height={40}
+                             />
                              {Boolean(u.isVerified || u.verificationLabel === 'verified') && (
                                <span className="absolute -bottom-1 -right-1 filter drop-shadow">
                                  <GoldenTick size={15} />
@@ -524,6 +637,18 @@ export const AdminDashboard = () => {
                     ))}
                   </tbody>
                 </table>
+                {usersHasMore && (
+                  <div className="pt-4 text-center">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreUsers}
+                      disabled={loadingMore}
+                      className="px-5 py-2 rounded-lg border border-gold/40 text-gold text-xs font-bold hover:bg-gold/10 disabled:opacity-50"
+                    >
+                      {loadingMore ? 'Loading...' : 'Load More Users'}
+                    </button>
+                  </div>
+                )}
               </div>
             )
           )}
@@ -556,11 +681,11 @@ export const AdminDashboard = () => {
                             <div className="w-14 h-10 rounded-lg overflow-hidden bg-black/40 border border-cream/10 shrink-0">
                               {g.mediaType === 'video' ? (
                                 <div className="relative w-full h-full bg-coffee flex items-center justify-center">
-                                  <img src={g.mediaUrl} alt={g.title_en} className="w-full h-full object-cover" />
+                                  <OptimizedImage src={g.mediaUrl} fallbackName={g.title_en} alt={g.title_en} className="w-full h-full object-cover" width={56} height={40} />
                                   <span className="absolute bottom-0.5 right-0.5 bg-black/70 text-[9px] text-white px-1 rounded">VID</span>
                                 </div>
                               ) : (
-                                <img src={g.mediaUrl} alt={g.title_en} className="w-full h-full object-cover" />
+                                <OptimizedImage src={g.mediaUrl} fallbackName={g.title_en} alt={g.title_en} className="w-full h-full object-cover" width={56} height={40} />
                               )}
                             </div>
                             <div>
@@ -570,7 +695,14 @@ export const AdminDashboard = () => {
                           </td>
                           <td className="py-4 text-sm text-cream/80">
                             <div className="flex items-center gap-2">
-                              <img src={seller?.profilePic || 'https://via.placeholder.com/24'} alt="Seller" className="w-6 h-6 rounded-full object-cover" />
+                              <OptimizedImage
+                                src={seller?.profilePic}
+                                fallbackName={seller?.username || seller?.companyName || 'Seller'}
+                                alt="Seller"
+                                className="w-6 h-6 rounded-full object-cover"
+                                width={24}
+                                height={24}
+                              />
                               <span className="font-medium text-xs">{seller?.username || seller?.companyName || g.sellerId}</span>
                               {seller?.isVerified && (
                                 <Verified size={13} className="text-gold fill-coffee-dark" />
@@ -602,8 +734,155 @@ export const AdminDashboard = () => {
                     })}
                   </tbody>
                 </table>
+                {gigsHasMore && (
+                  <div className="pt-4 text-center">
+                    <button
+                      type="button"
+                      onClick={handleLoadMoreGigs}
+                      disabled={loadingMore}
+                      className="px-5 py-2 rounded-lg border border-gold/40 text-gold text-xs font-bold hover:bg-gold/10 disabled:opacity-50"
+                    >
+                      {loadingMore ? 'Loading...' : 'Load More Gigs'}
+                    </button>
+                  </div>
+                )}
               </div>
             )
+          )}
+
+          {/* Performance & Real User Monitoring (RUM) Panel */}
+          {mainTab === 'performance' && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-gold flex items-center gap-2">
+                    <Activity size={18} /> Infrastructure, OpenTelemetry &amp; Real User Monitoring (RUM)
+                  </h2>
+                  <p className="text-xs text-cream/60">
+                    Live backend pooling, Redis/LRU cache, background queue, slow trace spans, and Web Vitals telemetry.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={refreshPerformanceMetrics}
+                  disabled={perfRefreshing}
+                  className="px-3.5 py-2 rounded-lg bg-gold/15 border border-gold/40 text-gold text-xs font-bold hover:bg-gold/25 flex items-center gap-1.5 disabled:opacity-50 self-start"
+                >
+                  <RefreshCw size={14} className={perfRefreshing ? 'animate-spin' : ''} /> Refresh Telemetry
+                </button>
+              </div>
+
+              {!perfMetrics ? (
+                <div className="py-10 text-center text-cream/50 text-sm">
+                  Telemetry unavailable. Ensure the server runtime is active.
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="bg-coffee-dark border border-cream/10 rounded-xl p-4">
+                      <p className="text-[11px] uppercase tracking-wider text-cream/50 font-bold mb-1">Cluster &amp; Region</p>
+                      <p className="text-base font-bold text-cream">pid-{perfMetrics.process?.pid || 'primary'}</p>
+                      <p className="text-xs text-cream/60 mt-1">
+                        Memory: {perfMetrics.process?.memoryMb ?? 0} MB • Region: {perfMetrics.pool?.serverRegion || 'unknown'}
+                      </p>
+                      <p className="text-xs text-gold mt-1">
+                        DB Region: {perfMetrics.pool?.dbRegion || 'unknown'} ({perfMetrics.pool?.regionAligned ? 'Co-located' : 'Check alignment'})
+                      </p>
+                    </div>
+
+                    <div className="bg-coffee-dark border border-cream/10 rounded-xl p-4">
+                      <p className="text-[11px] uppercase tracking-wider text-cream/50 font-bold mb-1">Cache ({perfMetrics.cache?.backend || 'memory-lru'})</p>
+                      <p className="text-base font-bold text-cream">
+                        {(perfMetrics.cache?.hits ?? 0) + (perfMetrics.cache?.misses ?? 0) > 0
+                          ? `${(((perfMetrics.cache?.hits ?? 0) / ((perfMetrics.cache?.hits ?? 0) + (perfMetrics.cache?.misses ?? 0))) * 100).toFixed(1)}% Hit Rate`
+                          : 'Warming up'}
+                      </p>
+                      <p className="text-xs text-cream/60 mt-1">
+                        Hits: {perfMetrics.cache?.hits ?? 0} • Misses: {perfMetrics.cache?.misses ?? 0}
+                      </p>
+                      <p className="text-xs text-cream/50 mt-1">
+                        Writes: {perfMetrics.cache?.writes ?? 0} • Invalidations: {perfMetrics.cache?.invalidations ?? 0}
+                      </p>
+                    </div>
+
+                    <div className="bg-coffee-dark border border-cream/10 rounded-xl p-4">
+                      <p className="text-[11px] uppercase tracking-wider text-cream/50 font-bold mb-1">Background Queue</p>
+                      <p className="text-base font-bold text-cream">
+                        {perfMetrics.queue?.completed ?? 0} Completed
+                      </p>
+                      <p className="text-xs text-cream/60 mt-1">
+                        Pending: {perfMetrics.queue?.pending ?? 0} • Active: {perfMetrics.queue?.active ?? 0}
+                      </p>
+                      <p className="text-xs text-cream/50 mt-1">
+                        Avg: {perfMetrics.queue?.avgDurationMs ?? 0}ms • Failed: {perfMetrics.queue?.failed ?? 0}
+                      </p>
+                    </div>
+
+                    <div className="bg-coffee-dark border border-cream/10 rounded-xl p-4">
+                      <p className="text-[11px] uppercase tracking-wider text-cream/50 font-bold mb-1">DB Connection Pool</p>
+                      <p className="text-base font-bold text-cream">
+                        Keep-Alive {perfMetrics.pool?.maxSockets ?? 50} max
+                      </p>
+                      <p className="text-xs text-cream/60 mt-1">
+                        Active: {perfMetrics.pool?.activeHttpsSockets ?? 0} • Idle: {perfMetrics.pool?.idleHttpsSockets ?? 0}
+                      </p>
+                      <p className="text-xs text-cream/50 mt-1">
+                        Queries: {perfMetrics.pool?.pooledFetchCalls ?? 0} ({perfMetrics.pool?.hasPoolUrl ? 'Pool URL' : 'Direct HTTP'})
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Web Vitals RUM Summary */}
+                  <div className="bg-coffee-dark border border-cream/10 rounded-xl p-4">
+                    <h3 className="text-sm font-bold text-gold mb-3">
+                      Real-User Web Vitals (p50 / p75 / p95) • {perfMetrics.rum?.totalBeacons ?? 0} beacons
+                    </h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                      {(['LCP', 'INP', 'CLS', 'FCP', 'TTFB'] as const).map((metric) => {
+                        const stat = perfMetrics.rum?.metrics?.[metric];
+                        const unit = metric === 'CLS' ? '' : 'ms';
+                        return (
+                          <div key={metric} className="bg-espresso/70 border border-cream/10 rounded-lg p-3">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-xs font-bold text-gold">{metric}</span>
+                              <span className="text-[10px] text-cream/40">n={stat?.count ?? 0}</span>
+                            </div>
+                            <p className="text-sm font-bold text-cream">
+                              p75: {stat?.count ? `${metric === 'CLS' ? stat.p75.toFixed(3) : Math.round(stat.p75)}${unit}` : '—'}
+                            </p>
+                            <p className="text-[10px] text-cream/50 mt-0.5">
+                              p50: {stat?.count ? `${metric === 'CLS' ? stat.p50.toFixed(3) : Math.round(stat.p50)}${unit}` : '—'} • p95: {stat?.count ? `${metric === 'CLS' ? stat.p95.toFixed(3) : Math.round(stat.p95)}${unit}` : '—'}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Slow Backend Traces */}
+                  <div className="bg-coffee-dark border border-cream/10 rounded-xl p-4">
+                    <h3 className="text-sm font-bold text-gold mb-3">
+                      OpenTelemetry Traces (p50: {perfMetrics.telemetry?.p50Ms ?? 0}ms / p95: {perfMetrics.telemetry?.p95Ms ?? 0}ms)
+                    </h3>
+                    {Array.isArray(perfMetrics.telemetry?.recentSlowSpans) && perfMetrics.telemetry.recentSlowSpans.length > 0 ? (
+                      <div className="space-y-2 max-h-60 overflow-y-auto">
+                        {perfMetrics.telemetry.recentSlowSpans.map((tr: any, idx: number) => (
+                          <div key={tr.spanId || idx} className="flex items-center justify-between text-xs bg-espresso/60 border border-cream/5 px-3 py-2 rounded-lg">
+                            <div className="truncate pr-3">
+                              <span className="font-mono text-gold mr-2">{tr.name}</span>
+                              <span className="text-cream/50">HTTP {tr.statusCode}</span>
+                            </div>
+                            <span className="font-mono font-bold text-amber-300 shrink-0">{Math.round(tr.durationMs)}ms</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-cream/40 italic">No slow traces recorded above threshold yet.</p>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           )}
 
         </div>
@@ -625,7 +904,14 @@ export const AdminDashboard = () => {
             {/* Profile Header */}
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 border-b border-cream/10 pb-6 mb-6">
               <div className="relative">
-                <img src={inspectUser.profilePic || 'https://via.placeholder.com/80'} alt="Avatar" className="w-20 h-20 rounded-full object-cover border-2 border-gold/40 shadow-lg" />
+                <OptimizedImage
+                  src={inspectUser.profilePic}
+                  fallbackName={inspectUser.username || inspectUser.companyName || 'User'}
+                  alt="Avatar"
+                  className="w-20 h-20 rounded-full object-cover border-2 border-gold/40 shadow-lg"
+                  width={80}
+                  height={80}
+                />
                 {Boolean(inspectUser.isVerified || inspectUser.verificationLabel === 'verified') && (
                   <span className="absolute -bottom-1 -right-1 filter drop-shadow">
                     <GoldenTick size={24} />
@@ -760,7 +1046,7 @@ export const AdminDashboard = () => {
                   {gigs.filter(g => g.sellerId === inspectUser.id).map(g => (
                     <div key={g.id} className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-cream/10">
                       <div className="flex items-center gap-3">
-                        <img src={g.mediaUrl} alt={g.title_en} className="w-12 h-10 object-cover rounded-lg shrink-0" />
+                        <OptimizedImage src={g.mediaUrl} fallbackName={g.title_en} alt={g.title_en} className="w-12 h-10 object-cover rounded-lg shrink-0" width={48} height={40} />
                         <div>
                           <p className="font-bold text-sm text-cream line-clamp-1">{g.title_en}</p>
                           <p className="text-xs text-gold font-semibold">{g.price.toLocaleString()} FCFA • {g.category_en}</p>
