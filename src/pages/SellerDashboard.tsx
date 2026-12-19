@@ -3,13 +3,23 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { backend } from '../services/backend';
 import { Order, ServiceGig } from '../services/types';
-import { Plus, Edit2, Trash2, Clock, CheckCircle, TrendingUp, FileDown, Share2, Settings, RefreshCw } from 'lucide-react';
+import { Plus, Edit2, Trash2, Clock, CheckCircle, TrendingUp, FileDown, Share2, Settings, RefreshCw, GripVertical, Check, X } from 'lucide-react';
 import { GoldenTick, GoldenTickBadge, GoldenTickCelebrationBanner } from '../components/GoldenTick';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import { usePageVisible } from '../utils/usePerformance';
 import { OptimizedImage } from '../components/OptimizedImage';
 import { DashboardSkeleton } from '../components/Skeletons';
 import { getLocalizedGig, needsServerTranslation, translateTextToLocale } from '../services/gigTranslator';
+import {
+  AnimatedCounter,
+  ExpandableButton,
+  MagneticButton,
+  MorphIcon,
+  SpotlightCard,
+  SpringButton,
+  SPRING_SNAPPY,
+  UndoToast,
+} from '../components/MotionPrimitives';
 
 const CreateGigModal = lazy(() =>
   import('../components/CreateGigModal').then((m) => ({ default: m.CreateGigModal }))
@@ -43,6 +53,25 @@ export const SellerDashboard = () => {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const isVisible = usePageVisible();
 
+  const gigOrderStorageKey = user ? `repara_gig_order_${user.id}` : '';
+
+  const applySavedGigOrder = useCallback((list: ServiceGig[]) => {
+    if (!gigOrderStorageKey) return list;
+    try {
+      const raw = localStorage.getItem(gigOrderStorageKey);
+      if (!raw) return list;
+      const savedIds: string[] = JSON.parse(raw);
+      const rank = new Map(savedIds.map((id, idx) => [id, idx]));
+      return [...list].sort((a, b) => {
+        const ra = rank.has(a.id) ? (rank.get(a.id) as number) : Number.MAX_SAFE_INTEGER;
+        const rb = rank.has(b.id) ? (rank.get(b.id) as number) : Number.MAX_SAFE_INTEGER;
+        return ra - rb;
+      });
+    } catch {
+      return list;
+    }
+  }, [gigOrderStorageKey]);
+
   const fetchData = useCallback(async () => {
     if (!user) return;
     try {
@@ -51,7 +80,8 @@ export const SellerDashboard = () => {
         backend.getOrdersPage(user.id, 1, 25),
         backend.getSellerStats(user.id),
       ]);
-      setGigs(gRes.items.filter(x => x.sellerId === user.id));
+      const ownGigs = gRes.items.filter(x => x.sellerId === user.id);
+      setGigs(applySavedGigOrder(ownGigs));
       setOrders(oRes.items.filter(x => x.sellerId === user.id).reverse());
       setOrdersPage(1);
       setOrdersHasMore(oRes.hasMore);
@@ -59,7 +89,7 @@ export const SellerDashboard = () => {
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, applySavedGigOrder]);
 
   useEffect(() => {
     fetchData();
@@ -139,7 +169,91 @@ export const SellerDashboard = () => {
   }, [gigs, locale]);
 
   const [copyToast, setCopyToast] = useState(false);
-  const [deleteConfirmGigId, setDeleteConfirmGigId] = useState<string | null>(null);
+  const [copiedGigId, setCopiedGigId] = useState<string | null>(null);
+  const [expandedGigId, setExpandedGigId] = useState<string | null>(null);
+  const [draggingGigId, setDraggingGigId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{ gig: ServiceGig; index: number; token: number } | null>(null);
+  const deleteTimerRef = useRef<number | null>(null);
+  const pendingDeleteRef = useRef<{ gig: ServiceGig; index: number } | null>(null);
+  const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const persistGigOrder = useCallback((list: ServiceGig[]) => {
+    if (!gigOrderStorageKey) return;
+    try {
+      localStorage.setItem(gigOrderStorageKey, JSON.stringify(list.map(g => g.id)));
+    } catch {
+      // ignore quota errors
+    }
+  }, [gigOrderStorageKey]);
+
+  // Flush any pending server deletion cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (deleteTimerRef.current !== null) {
+        window.clearTimeout(deleteTimerRef.current);
+      }
+      const pending = pendingDeleteRef.current;
+      if (pending) {
+        pendingDeleteRef.current = null;
+        void backend.deleteGig(pending.gig.id);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!expandedGigId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpandedGigId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expandedGigId]);
+
+  // 2D pointer drag-and-drop: sibling cards spring out of the way in real time while dragging
+  useEffect(() => {
+    if (!draggingGigId) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      let targetId: string | null = null;
+      for (const [id, el] of cardRefs.current.entries()) {
+        if (id === draggingGigId) continue;
+        const rect = el.getBoundingClientRect();
+        if (
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom
+        ) {
+          targetId = id;
+          break;
+        }
+      }
+      if (!targetId) return;
+      setGigs((prev) => {
+        const fromIdx = prev.findIndex(g => g.id === draggingGigId);
+        const toIdx = prev.findIndex(g => g.id === targetId);
+        if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        persistGigOrder(next);
+        return next;
+      });
+    };
+
+    const handlePointerUp = () => {
+      setDraggingGigId(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [draggingGigId, persistGigOrder]);
 
   const handleShareGig = async (gig: ServiceGig) => {
     const url = `${window.location.origin}/share/gig/${gig.id}`;
@@ -158,26 +272,74 @@ export const SellerDashboard = () => {
       }
     }
     navigator.clipboard.writeText(url);
+    setCopiedGigId(gig.id);
     setCopyToast(true);
-    setTimeout(() => setCopyToast(false), 2500);
+    setTimeout(() => {
+      setCopyToast(false);
+      setCopiedGigId((curr) => (curr === gig.id ? null : curr));
+    }, 2500);
   };
 
-  const handleDeleteGig = async (gigId: string) => {
-    setDeleteConfirmGigId(gigId);
-  };
-
-  const confirmDeleteGigAction = async () => {
-    if (!deleteConfirmGigId) return;
-    const targetId = deleteConfirmGigId;
-    const prevGigs = gigs;
-    // Optimistic removal before server responds
-    setGigs(prev => prev.filter(g => g.id !== targetId));
-    setDeleteConfirmGigId(null);
-    try {
-      await backend.deleteGig(targetId);
-    } catch {
-      setGigs(prevGigs);
+  const commitPendingDelete = useCallback(async () => {
+    if (deleteTimerRef.current !== null) {
+      window.clearTimeout(deleteTimerRef.current);
+      deleteTimerRef.current = null;
     }
+    const pending = pendingDeleteRef.current;
+    if (!pending) return;
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+    try {
+      await backend.deleteGig(pending.gig.id);
+    } catch {
+      // Restore to exact original spot if server rejects deletion
+      setGigs((prev) => {
+        if (prev.some(g => g.id === pending.gig.id)) return prev;
+        const next = [...prev];
+        next.splice(Math.min(pending.index, next.length), 0, pending.gig);
+        return next;
+      });
+    }
+  }, []);
+
+  const handleDeleteGig = (gigId: string) => {
+    const index = gigs.findIndex(g => g.id === gigId);
+    const gig = gigs[index];
+    if (!gig) return;
+
+    // If another delete is already waiting, commit it immediately before starting the new undo window
+    if (pendingDeleteRef.current) {
+      void commitPendingDelete();
+    }
+
+    setExpandedGigId((curr) => (curr === gigId ? null : curr));
+    setGigs((prev) => prev.filter(g => g.id !== gigId));
+    pendingDeleteRef.current = { gig, index };
+    setPendingDelete({ gig, index, token: Date.now() });
+
+    deleteTimerRef.current = window.setTimeout(() => {
+      void commitPendingDelete();
+    }, 6000);
+  };
+
+  const handleUndoDelete = () => {
+    if (deleteTimerRef.current !== null) {
+      window.clearTimeout(deleteTimerRef.current);
+      deleteTimerRef.current = null;
+    }
+    const pending = pendingDeleteRef.current;
+    pendingDeleteRef.current = null;
+    setPendingDelete(null);
+    if (!pending) return;
+
+    // Animate the deleted gig right back into its exact original index
+    setGigs((prev) => {
+      if (prev.some(g => g.id === pending.gig.id)) return prev;
+      const next = [...prev];
+      next.splice(Math.min(pending.index, next.length), 0, pending.gig);
+      persistGigOrder(next);
+      return next;
+    });
   };
 
   const handleBulkMarkDelivered = async () => {
@@ -339,60 +501,82 @@ export const SellerDashboard = () => {
         </div>
       )}
 
-      {/* Stats Row */}
-      <motion.div initial="hidden" animate="visible" variants={{ visible: { transition: { staggerChildren: 0.1 } } }} className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
+      {/* Stats Row with Mouse Spotlight & Animated Number Counters */}
+      <motion.div initial="hidden" animate="visible" variants={{ visible: { transition: { staggerChildren: 0.08 } } }} className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
         
-        <motion.div variants={{ hidden: { opacity: 0, y: 20 }, visible: { opacity: 1, y: 0 } }} className="bg-white rounded-2xl p-6 shadow-sm border border-coffee/10 flex items-center gap-4 hover:shadow-md transition-shadow">
-           <div className="w-14 h-14 rounded-full border-4 border-coffee flex items-center justify-center text-lg font-bold text-coffee">
-             {stats.responseRate}%
+        <SpotlightCard
+          variants={{ hidden: { opacity: 0, y: 18 }, visible: { opacity: 1, y: 0 } }}
+          spotlightColor="rgba(75, 48, 39, 0.09)"
+          spotlightSize={220}
+          className="bg-white rounded-2xl p-6 shadow-sm border border-coffee/10 flex items-center gap-4 hover:shadow-md transition-shadow"
+        >
+           <div className="w-14 h-14 rounded-full border-4 border-coffee flex items-center justify-center text-lg font-bold text-coffee shrink-0 relative z-20">
+             <AnimatedCounter value={stats.responseRate} suffix="%" />
            </div>
-           <div>
+           <div className="relative z-20">
              <p className="text-coffee/60 text-sm font-medium">{t('stats.response')}</p>
              <p className="text-xs text-coffee/40 mt-1">Last 60 days</p>
            </div>
-        </motion.div>
+        </SpotlightCard>
         
-        <motion.div variants={{ hidden: { opacity: 0, y: 20 }, visible: { opacity: 1, y: 0 } }} className="bg-white rounded-2xl p-6 shadow-sm border border-coffee/10 flex items-center gap-4 hover:shadow-md transition-shadow">
-           <div className={`w-14 h-14 rounded-full border-4 flex items-center justify-center text-lg font-bold ${stats.deliveredOnTime >= 80 ? 'border-gold text-coffee' : 'border-red-400 text-red-600'}`}>
-             {stats.deliveredOnTime}%
+        <SpotlightCard
+          variants={{ hidden: { opacity: 0, y: 18 }, visible: { opacity: 1, y: 0 } }}
+          spotlightColor="rgba(255, 215, 0, 0.16)"
+          spotlightSize={220}
+          className="bg-white rounded-2xl p-6 shadow-sm border border-coffee/10 flex items-center gap-4 hover:shadow-md transition-shadow"
+        >
+           <div className={`w-14 h-14 rounded-full border-4 flex items-center justify-center text-lg font-bold shrink-0 relative z-20 ${stats.deliveredOnTime >= 80 ? 'border-gold text-coffee' : 'border-red-400 text-red-600'}`}>
+             <AnimatedCounter value={stats.deliveredOnTime} suffix="%" />
            </div>
-           <div>
+           <div className="relative z-20">
              <p className="text-coffee/60 text-sm font-medium">{t('stats.time')}</p>
              <p className="text-xs text-coffee/40 mt-1">Last 60 days</p>
            </div>
-        </motion.div>
+        </SpotlightCard>
 
-        <motion.div variants={{ hidden: { opacity: 0, y: 20 }, visible: { opacity: 1, y: 0 } }} className="bg-coffee-dark rounded-2xl p-6 shadow-sm border border-cream/20 text-cream flex items-center gap-4 hover:shadow-md transition-shadow">
-           <div className="w-14 h-14 rounded-full bg-coffee flex items-center justify-center text-gold">
+        <SpotlightCard
+          variants={{ hidden: { opacity: 0, y: 18 }, visible: { opacity: 1, y: 0 } }}
+          spotlightColor="rgba(255, 215, 0, 0.16)"
+          spotlightSize={240}
+          className="bg-coffee-dark rounded-2xl p-6 shadow-sm border border-cream/20 text-cream flex items-center gap-4 hover:shadow-md transition-shadow"
+        >
+           <div className="w-14 h-14 rounded-full bg-coffee flex items-center justify-center text-gold shrink-0 relative z-20">
              <TrendingUp size={24} />
            </div>
-           <div>
+           <div className="relative z-20">
              <p className="text-cream/60 text-sm font-medium">{locale === 'en' ? 'Active Orders' : 'Commandes Actives'}</p>
-             <p className="text-2xl font-bold mt-1">{activeOrders.length}</p>
+             <p className="text-2xl font-bold mt-1">
+               <AnimatedCounter value={activeOrders.length} />
+             </p>
            </div>
-        </motion.div>
+        </SpotlightCard>
       </motion.div>
 
       {/* Gigs Management */}
       <div className="mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <h3 className="text-2xl font-display font-bold text-coffee">
-          {locale === 'en' ? 'My Gigs' : 'Mes Services'}
-        </h3>
-        <motion.button 
-          whileHover={{ scale: 1.02 }}
-          whileTap={{ scale: 0.98 }}
+        <div>
+          <h3 className="text-2xl font-display font-bold text-coffee">
+            {locale === 'en' ? 'My Gigs' : 'Mes Services'}
+          </h3>
+          {gigs.length > 1 && (
+            <p className="text-xs text-coffee/55 mt-0.5">
+              {locale === 'en'
+                ? 'Drag the grip handle to reorder your gigs. Click any card to expand.'
+                : 'Glissez la poignée pour réorganiser vos services. Cliquez pour agrandir.'}
+            </p>
+          )}
+        </div>
+        <MagneticButton
+          type="button"
           onClick={() => { setEditingGig(null); setCreateGigOpen(true); }}
-          className="bg-coffee text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 hover:bg-coffee-dark shadow-sm transition-colors w-full sm:w-auto"
+          className="bg-coffee text-white px-5 py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-2 hover:bg-coffee-dark shadow-sm transition-colors w-full sm:w-auto cursor-pointer"
         >
           <Plus size={16} strokeWidth={2.5} />
           {locale === 'en' ? 'Create New Gig' : 'Créer un nouveau service'}
-        </motion.button>
+        </MagneticButton>
       </div>
 
-      <motion.div 
-        initial="hidden" animate="visible" variants={{ visible: { transition: { staggerChildren: 0.1 } } }}
-        className="grid grid-cols-1 md:grid-cols-3 gap-6"
-      >
+      <motion.div layout className="grid grid-cols-1 md:grid-cols-3 gap-6">
         {loading ? (
           Array.from({ length: 3 }).map((_, i) => (
             <div key={i} className="bg-white rounded-2xl overflow-hidden border border-coffee/10 shadow-sm animate-pulse">
@@ -404,27 +588,108 @@ export const SellerDashboard = () => {
             </div>
           ))
         ) : gigs.length === 0 ? (
-          <div className="col-span-full py-12 text-center border-2 border-dashed border-coffee/20 rounded-2xl">
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="col-span-full py-12 text-center border-2 border-dashed border-coffee/20 rounded-2xl"
+          >
              <p className="text-coffee/60">{locale === 'en' ? 'You have no active gigs.' : 'Vous n\'avez aucun service actif.'}</p>
-          </div>
+          </motion.div>
         ) : (
-          gigs.map(gig => {
-            const localizedGig = getLocalizedGig(gig, locale);
-            return (
-              <motion.div variants={{ hidden: { opacity: 0, y: 10 }, visible: { opacity: 1, y: 0 } }} whileHover={{ y: -4, transition: { duration: 0.3 } }} key={gig.id} className="bg-white rounded-2xl overflow-hidden border border-coffee/10 shadow-sm relative group">
-                <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
-                   <button onClick={() => handleShareGig(gig)} className="p-2 bg-white rounded-full shadow-sm text-coffee hover:bg-gray-50"><Share2 size={14} /></button>
-                   <button onClick={() => { setEditingGig(gig); setCreateGigOpen(true); }} className="p-2 bg-white rounded-full shadow-sm text-coffee hover:bg-gray-50"><Edit2 size={14} /></button>
-                   <button onClick={() => handleDeleteGig(gig.id)} className="p-2 bg-red-500 rounded-full shadow-sm text-white hover:bg-red-600"><Trash2 size={14} /></button>
-                </div>
-                <OptimizedImage src={gig.mediaUrl} fallbackName={localizedGig.title} alt={localizedGig.title} className="w-full h-40 object-cover transform group-hover:scale-105 transition-transform duration-500" />
-                <div className="p-4 relative bg-white">
-                  <h4 className="font-medium text-coffee mb-2">{localizedGig.title}</h4>
-                  <p className="font-bold text-coffee">{gig.price.toLocaleString()} FCFA</p>
-                </div>
-              </motion.div>
-            );
-          })
+          <AnimatePresence mode="popLayout">
+            {gigs.map(gig => {
+              const localizedGig = getLocalizedGig(gig, locale);
+              const isDragging = draggingGigId === gig.id;
+              return (
+                <SpotlightCard
+                  key={gig.id}
+                  ref={(el) => {
+                    if (el) cardRefs.current.set(gig.id, el);
+                    else cardRefs.current.delete(gig.id);
+                  }}
+                  layout
+                  layoutId={`seller-gig-card-${gig.id}`}
+                  initial={{ opacity: 0, scale: 0.9, y: 12 }}
+                  animate={{
+                    opacity: isDragging ? 0.96 : 1,
+                    scale: isDragging ? 1.04 : 1,
+                    y: 0,
+                    zIndex: isDragging ? 40 : 1,
+                  }}
+                  exit={{ opacity: 0, scale: 0.78, y: -14 }}
+                  whileHover={isDragging ? undefined : { y: -4 }}
+                  transition={SPRING_SNAPPY}
+                  spotlightColor="rgba(255, 215, 0, 0.14)"
+                  spotlightSize={230}
+                  onClick={() => {
+                    if (!draggingGigId) setExpandedGigId(gig.id);
+                  }}
+                  className={`bg-white rounded-2xl border select-none cursor-pointer group ${
+                    isDragging
+                      ? 'border-gold shadow-2xl ring-2 ring-gold/40 cursor-grabbing'
+                      : 'border-coffee/10 shadow-sm hover:shadow-md'
+                  }`}
+                >
+                  {/* Drag Handle */}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setDraggingGigId(gig.id);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label={locale === 'en' ? 'Drag to reorder gig' : 'Glisser pour réorganiser'}
+                    title={locale === 'en' ? 'Drag to reorder' : 'Glisser pour réorganiser'}
+                    className="absolute top-2.5 left-2.5 z-20 p-1.5 rounded-lg bg-white/90 hover:bg-white text-coffee/70 hover:text-coffee shadow-sm cursor-grab active:cursor-grabbing touch-none"
+                  >
+                    <GripVertical size={15} />
+                  </button>
+
+                  {/* Expandable Action Buttons with Morphing Share->Check Icon */}
+                  <div
+                    className="absolute top-2.5 right-2.5 flex gap-1 z-20"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <ExpandableButton
+                      icon={
+                        <MorphIcon
+                          active={copiedGigId === gig.id}
+                          defaultIcon={<Share2 size={13} />}
+                          activeIcon={<Check size={13} className="text-green-600" />}
+                        />
+                      }
+                      label={copiedGigId === gig.id ? (locale === 'en' ? 'Copied' : 'Copié') : (locale === 'en' ? 'Share' : 'Partager')}
+                      onClick={() => handleShareGig(gig)}
+                      className="p-2 bg-white/95 rounded-full shadow-sm text-coffee hover:bg-cream text-[11px] font-bold"
+                    />
+                    <ExpandableButton
+                      icon={<Edit2 size={13} />}
+                      label={locale === 'en' ? 'Edit' : 'Modifier'}
+                      onClick={() => { setEditingGig(gig); setCreateGigOpen(true); }}
+                      className="p-2 bg-white/95 rounded-full shadow-sm text-coffee hover:bg-cream text-[11px] font-bold"
+                    />
+                    <ExpandableButton
+                      icon={<Trash2 size={13} />}
+                      label={locale === 'en' ? 'Delete' : 'Supprimer'}
+                      onClick={() => handleDeleteGig(gig.id)}
+                      className="p-2 bg-red-500 rounded-full shadow-sm text-white hover:bg-red-600 text-[11px] font-bold"
+                    />
+                  </div>
+
+                  <OptimizedImage
+                    src={gig.mediaUrl}
+                    fallbackName={localizedGig.title}
+                    alt={localizedGig.title}
+                    className="w-full h-40 object-cover transform group-hover:scale-105 transition-transform duration-500 pointer-events-none"
+                  />
+                  <div className="p-4 relative z-20 bg-white">
+                    <h4 className="font-medium text-coffee mb-2 line-clamp-1">{localizedGig.title}</h4>
+                    <p className="font-bold text-coffee tabular-nums">{gig.price.toLocaleString()} FCFA</p>
+                  </div>
+                </SpotlightCard>
+              );
+            })}
+          </AnimatePresence>
         )}
       </motion.div>
 
@@ -603,43 +868,131 @@ export const SellerDashboard = () => {
         </Suspense>
       )}
       
-      {/* Toast Notification */}
-      {copyToast && (
-        <div className="fixed bottom-6 right-6 z-50 bg-coffee-dark text-cream border border-gold/40 px-4 py-2.5 rounded-xl shadow-xl text-xs font-bold flex items-center gap-2">
-          <CheckCircle size={16} className="text-gold" />
-          <span>{locale === 'en' ? 'Gig link copied to clipboard!' : 'Lien du service copié dans le presse-papiers !'}</span>
-        </div>
-      )}
+      {/* Expanded Seller Gig Preview Overlay */}
+      <AnimatePresence>
+        {expandedGigId && (() => {
+          const gig = gigs.find(g => g.id === expandedGigId);
+          if (!gig) return null;
+          const localizedGig = getLocalizedGig(gig, locale);
+          return (
+            <motion.div
+              key="seller-expanded-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={() => setExpandedGigId(null)}
+              className="fixed inset-0 z-50 bg-coffee-dark/70 backdrop-blur-sm flex items-center justify-center p-4"
+            >
+              <motion.div
+                layoutId={`seller-gig-card-${gig.id}`}
+                transition={SPRING_SNAPPY}
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white rounded-3xl overflow-hidden shadow-2xl w-full max-w-xl border border-coffee/10"
+              >
+                <div className="relative h-56 sm:h-64 bg-coffee/5">
+                  <OptimizedImage
+                    src={gig.mediaUrl}
+                    fallbackName={localizedGig.title}
+                    alt={localizedGig.title}
+                    className="w-full h-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setExpandedGigId(null)}
+                    aria-label="Close"
+                    className="absolute top-3 right-3 p-2 rounded-full bg-coffee-dark/70 hover:bg-coffee-dark text-cream cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+                <div className="p-6 space-y-4">
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-medium text-coffee/55 mb-1">{localizedGig.category}</p>
+                      <h4 className="text-xl font-display font-bold text-coffee">{localizedGig.title}</h4>
+                    </div>
+                    <p className="text-lg font-bold text-coffee shrink-0 tabular-nums">
+                      {gig.price.toLocaleString()} FCFA
+                    </p>
+                  </div>
+                  <p className="text-sm text-coffee/75 leading-relaxed whitespace-pre-line">
+                    {localizedGig.description || (locale === 'en' ? 'No description provided yet.' : 'Aucune description.')}
+                  </p>
+                  <div className="flex gap-2 pt-3 border-t border-coffee/10">
+                    <SpringButton
+                      type="button"
+                      onClick={() => handleShareGig(gig)}
+                      className="flex-1 py-2.5 bg-cream-alt hover:bg-cream text-coffee font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <MorphIcon
+                        active={copiedGigId === gig.id}
+                        defaultIcon={<Share2 size={14} />}
+                        activeIcon={<Check size={14} className="text-green-600" />}
+                      />
+                      {copiedGigId === gig.id ? (locale === 'en' ? 'Copied' : 'Copié') : (locale === 'en' ? 'Share' : 'Partager')}
+                    </SpringButton>
+                    <SpringButton
+                      type="button"
+                      onClick={() => {
+                        setExpandedGigId(null);
+                        setEditingGig(gig);
+                        setCreateGigOpen(true);
+                      }}
+                      className="flex-1 py-2.5 bg-coffee hover:bg-coffee-dark text-cream font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Edit2 size={14} />
+                      {locale === 'en' ? 'Edit' : 'Modifier'}
+                    </SpringButton>
+                    <SpringButton
+                      type="button"
+                      onClick={() => handleDeleteGig(gig.id)}
+                      className="flex-1 py-2.5 bg-red-500 hover:bg-red-600 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 size={14} />
+                      {locale === 'en' ? 'Delete' : 'Supprimer'}
+                    </SpringButton>
+                  </div>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
 
-      {/* Delete Gig Confirmation Dialog */}
-      {deleteConfirmGigId && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-cream border-2 border-coffee/20 p-6 rounded-2xl max-w-sm w-full shadow-2xl">
-            <h3 className="text-lg font-bold text-coffee mb-2">
-              {locale === 'en' ? 'Delete Service Gig?' : 'Supprimer ce service ?'}
-            </h3>
-            <p className="text-xs text-coffee/70 mb-5">
-              {locale === 'en' 
-                ? 'Are you sure you want to delete this service listing? This action cannot be undone.'
-                : 'Êtes-vous sûr de vouloir supprimer cette annonce ? Cette action est irréversible.'}
-            </p>
-            <div className="flex gap-3">
-              <button 
-                onClick={() => setDeleteConfirmGigId(null)}
-                className="flex-1 py-2 bg-coffee/10 hover:bg-coffee/20 text-coffee font-bold text-xs rounded-xl transition-colors"
-              >
-                {locale === 'en' ? 'Cancel' : 'Annuler'}
-              </button>
-              <button 
-                onClick={confirmDeleteGigAction}
-                className="flex-1 py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition-colors"
-              >
-                {locale === 'en' ? 'Delete' : 'Supprimer'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Toast Notification */}
+      <AnimatePresence>
+        {copyToast && (
+          <motion.div
+            initial={{ opacity: 0, y: 16, scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.95 }}
+            transition={SPRING_SNAPPY}
+            className="fixed bottom-6 right-6 z-50 bg-coffee-dark text-cream border border-gold/40 px-4 py-2.5 rounded-xl shadow-xl text-xs font-bold flex items-center gap-2"
+          >
+            <CheckCircle size={16} className="text-gold" />
+            <span>{locale === 'en' ? 'Gig link copied to clipboard!' : 'Lien du service copié dans le presse-papiers !'}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Animated Undo Delete Toast */}
+      <UndoToast
+        visible={Boolean(pendingDelete)}
+        toastKey={pendingDelete?.token}
+        message={
+          pendingDelete
+            ? locale === 'en'
+              ? `Deleted "${getLocalizedGig(pendingDelete.gig, locale).title}"`
+              : `"${getLocalizedGig(pendingDelete.gig, locale).title}" supprimé`
+            : ''
+        }
+        undoLabel={locale === 'en' ? 'Undo' : 'Annuler'}
+        onUndo={handleUndoDelete}
+        onDismiss={() => {
+          void commitPendingDelete();
+        }}
+      />
 
       {ratingModalOpen && (
         <Suspense fallback={null}>

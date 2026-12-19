@@ -1,9 +1,16 @@
 import { useState, Suspense, lazy } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
-import { Settings, HelpCircle, Star, MessageSquare } from 'lucide-react';
+import { Settings, HelpCircle, Star, MessageSquare, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { usePageSeo } from '../utils/seo';
+import {
+  ExpandableButton,
+  MagneticButton,
+  MorphIcon,
+  SlidingTabs,
+  SpotlightCard,
+} from '../components/MotionPrimitives';
 
 const FaqModal = lazy(() => import('../components/FaqModal').then((m) => ({ default: m.FaqModal })));
 const RateAppModal = lazy(() =>
@@ -60,19 +67,26 @@ export const LandingPage = () => {
       </Suspense>
 
       {/* Language Toggle Form Control */}
-      <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }} className="absolute top-3 right-3 sm:top-6 sm:right-6 z-50 flex items-center gap-1.5 sm:gap-2 bg-coffee/80 backdrop-blur-md p-1 rounded-full border border-cream/20">
-        <button
-          onClick={() => setLocale('en')}
-          className={`px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium transition-all ${locale === 'en' ? 'bg-cream text-coffee' : 'text-cream hover:bg-white/10'}`}
-        >
-          EN
-        </button>
-        <button
-          onClick={() => setLocale('fr')}
-          className={`px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium transition-all ${locale === 'fr' ? 'bg-cream text-coffee' : 'text-cream hover:bg-white/10'}`}
-        >
-          FR
-        </button>
+      <motion.div
+        initial={{ opacity: 0, y: -16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+        className="absolute top-3 right-3 sm:top-6 sm:right-6 z-50"
+      >
+        <SlidingTabs<'en' | 'fr'>
+          layoutId="landingLocalePill"
+          value={locale}
+          onChange={setLocale}
+          items={[
+            { value: 'en', label: 'EN', ariaLabel: 'English' },
+            { value: 'fr', label: 'FR', ariaLabel: 'Français' },
+          ]}
+          containerClassName="gap-1 bg-coffee/80 backdrop-blur-md p-1 rounded-full border border-cream/20"
+          tabClassName="px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium"
+          activeTabClassName="text-coffee font-bold"
+          inactiveTabClassName="text-cream hover:text-gold"
+          indicatorClassName="bg-cream rounded-full shadow-sm"
+        />
       </motion.div>
 
       <motion.div 
@@ -81,8 +95,13 @@ export const LandingPage = () => {
         animate="visible"
         className="w-full max-w-3xl relative z-10 flex flex-col items-center pt-8 sm:pt-0"
       >
-        {/* Futuristic Card Panel */}
-        <motion.div variants={itemVariants} className="w-full bg-coffee-dark/80 backdrop-blur-xl border border-cream/30 rounded-2xl sm:rounded-3xl p-4 sm:p-8 md:p-12 mb-6 sm:mb-8 shadow-2xl relative overflow-hidden">
+        {/* Futuristic Card Panel with Mouse Spotlight */}
+        <SpotlightCard
+          variants={itemVariants}
+          spotlightColor="rgba(255, 215, 0, 0.14)"
+          spotlightSize={360}
+          className="w-full bg-coffee-dark/80 backdrop-blur-xl border border-cream/30 rounded-2xl sm:rounded-3xl p-4 sm:p-8 md:p-12 mb-6 sm:mb-8 shadow-2xl"
+        >
           
           {/* Decorative Corner Elements */}
           <div className="absolute top-0 left-0 w-10 sm:w-16 h-10 sm:h-16 border-t-2 border-l-2 border-cream/50 rounded-tl-2xl sm:rounded-tl-3xl"></div>
@@ -152,58 +171,65 @@ export const LandingPage = () => {
               </p>
             </motion.div>
           </div>
-        </motion.div>
+        </SpotlightCard>
 
-        {/* Action Buttons */}
+        {/* Action Buttons (Magnetic + Spring Press) */}
         <motion.div variants={itemVariants} className="w-full max-w-sm flex flex-col gap-3 sm:gap-4 px-2 sm:px-0">
-          <motion.button 
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
+          <MagneticButton
+            type="button"
             onClick={() => navigate('/auth?tab=freelancer')}
-            className="w-full bg-gradient-to-r from-coffee to-espresso text-cream border-2 border-cream/30 py-3 sm:py-4 rounded-xl font-display font-bold text-base sm:text-lg hover:border-gold hover:shadow-[0_0_20px_rgba(255,215,0,0.3)] transition-all duration-300"
+            className="w-full bg-gradient-to-r from-coffee to-espresso text-cream border-2 border-cream/30 py-3 sm:py-4 rounded-xl font-display font-bold text-base sm:text-lg hover:border-gold hover:shadow-[0_0_20px_rgba(255,215,0,0.3)] transition-colors cursor-pointer"
           >
             {locale === 'en' ? 'For Freelancer' : 'Pour les Freelances'}
-          </motion.button>
+          </MagneticButton>
           
-          <motion.button 
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
+          <MagneticButton
+            type="button"
             onClick={() => navigate('/auth?tab=business')}
-            className="w-full bg-gradient-to-r from-coffee/80 to-espresso/80 text-cream border-2 border-cream/30 py-3 sm:py-4 rounded-xl font-display font-bold text-base sm:text-lg hover:border-gold hover:shadow-[0_0_20px_rgba(255,215,0,0.3)] transition-all duration-300"
+            className="w-full bg-gradient-to-r from-coffee/80 to-espresso/80 text-cream border-2 border-cream/30 py-3 sm:py-4 rounded-xl font-display font-bold text-base sm:text-lg hover:border-gold hover:shadow-[0_0_20px_rgba(255,215,0,0.3)] transition-colors cursor-pointer"
           >
             {locale === 'en' ? 'For Business' : 'Pour les Entreprises'}
-          </motion.button>
+          </MagneticButton>
         </motion.div>
 
-        {/* Footer Pills */}
-        <motion.div variants={itemVariants} className="flex flex-wrap justify-center gap-2 sm:gap-4 mt-6 sm:mt-8 w-full px-2">
-          <motion.button 
-            whileHover={{ scale: 1.05, y: -2 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={() => setShowFaq(true)}
-            className="flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-coffee/60 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee transition-colors whitespace-nowrap text-xs sm:text-sm"
-          >
-            <HelpCircle size={15} className="shrink-0" />
-            <span className="font-medium">FAQ</span>
-          </motion.button>
-          <motion.button 
-            whileHover={{ scale: 1.05, y: -2 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={() => setShowRate(true)}
-            className="flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-coffee/60 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee transition-colors whitespace-nowrap text-xs sm:text-sm"
-          >
-            <Star size={15} className="text-gold shrink-0" />
-            <span className="font-medium">Rate this App</span>
-          </motion.button>
-          <motion.button 
-            whileHover={{ scale: 1.05, y: -2 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={() => setShowChat(true)}
-            className="flex items-center justify-center gap-1.5 sm:gap-2 px-4 sm:px-6 py-1.5 sm:py-2 rounded-full bg-coffee/60 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee transition-colors whitespace-nowrap text-xs sm:text-sm"
-          >
-            <MessageSquare size={15} className="shrink-0" />
-            <span className="font-medium">Ask Repara</span>
-          </motion.button>
+        {/* Expandable Utility Buttons with Icon Morphing */}
+        <motion.div variants={itemVariants} className="flex flex-wrap justify-center gap-2 sm:gap-3 mt-6 sm:mt-8 w-full px-2">
+          <ExpandableButton
+            icon={
+              <MorphIcon
+                active={showFaq}
+                defaultIcon={<HelpCircle size={17} className="shrink-0" />}
+                activeIcon={<X size={17} className="shrink-0 text-gold" />}
+              />
+            }
+            label="FAQ"
+            onClick={() => setShowFaq(prev => !prev)}
+            className="px-3.5 py-2.5 rounded-full bg-coffee/70 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee hover:border-gold/40 text-xs sm:text-sm font-medium"
+          />
+          <ExpandableButton
+            icon={
+              <MorphIcon
+                active={showRate}
+                defaultIcon={<Star size={17} className="text-gold shrink-0" />}
+                activeIcon={<X size={17} className="text-gold shrink-0" />}
+              />
+            }
+            label={locale === 'en' ? 'Rate this App' : 'Noter l’app'}
+            onClick={() => setShowRate(prev => !prev)}
+            className="px-3.5 py-2.5 rounded-full bg-coffee/70 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee hover:border-gold/40 text-xs sm:text-sm font-medium"
+          />
+          <ExpandableButton
+            icon={
+              <MorphIcon
+                active={showChat}
+                defaultIcon={<MessageSquare size={17} className="shrink-0" />}
+                activeIcon={<X size={17} className="text-gold shrink-0" />}
+              />
+            }
+            label={locale === 'en' ? 'Ask Repara' : 'Demander à Repara'}
+            onClick={() => setShowChat(prev => !prev)}
+            className="px-3.5 py-2.5 rounded-full bg-coffee/70 backdrop-blur-sm border border-cream/20 text-cream hover:bg-coffee hover:border-gold/40 text-xs sm:text-sm font-medium"
+          />
         </motion.div>
 
         <motion.div variants={itemVariants} className="mt-6 sm:mt-8 flex flex-wrap justify-center items-center gap-2 sm:gap-4 text-[11px] sm:text-xs text-cream/70 text-center px-2">

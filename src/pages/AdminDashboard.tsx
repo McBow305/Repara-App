@@ -4,7 +4,8 @@ import { useLanguage } from '../context/LanguageContext';
 import { useNavigate } from 'react-router-dom';
 import { User, ServiceGig } from '../services/types';
 import { backend } from '../services/backend';
-import { Check, X, ShieldAlert, FileText, Trash2, Ban, Download, ArrowUpDown, Verified, Layers, Eye, Activity, RefreshCw } from 'lucide-react';
+import { Check, X, ShieldAlert, FileText, Trash2, Ban, Download, ArrowUpDown, ArrowUp, Verified, Layers, Eye, Activity, RefreshCw } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
 import { usePageSeo } from '../utils/seo';
 import { safeMediaSrc } from '../utils/urlSafety';
@@ -12,6 +13,13 @@ import { OptimizedImage } from '../components/OptimizedImage';
 import { AdminTableSkeleton } from '../components/Skeletons';
 import { useDebouncedValue } from '../utils/usePerformance';
 import { getLocalizedGig, needsServerTranslation } from '../services/gigTranslator';
+import {
+  AnimatedCounter,
+  DirectionalSlide,
+  SlidingTabs,
+  SPRING_SNAPPY,
+  UndoToast,
+} from '../components/MotionPrimitives';
 
 function csvSafeCell(value: unknown): string {
   const str = String(value ?? '').replace(/"/g, '""');
@@ -34,12 +42,15 @@ export const AdminDashboard = () => {
   const [gigs, setGigs] = useState<ServiceGig[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Modals
+  // Modals & Undo Delete
   const [inspectUser, setInspectUser] = useState<User | null>(null);
-  const [deleteGigTarget, setDeleteGigTarget] = useState<ServiceGig | null>(null);
+  const [pendingDeleteGig, setPendingDeleteGig] = useState<{ gig: ServiceGig; index: number; token: number } | null>(null);
+  const deleteGigTimerRef = useRef<number | null>(null);
+  const pendingDeleteGigRef = useRef<{ gig: ServiceGig; index: number } | null>(null);
 
   // Tabs & Pagination
   const [mainTab, setMainTab] = useState<'individual' | 'business' | 'gigs' | 'performance'>('individual');
+  const [tabDirection, setTabDirection] = useState(1);
   const [activeTab, setActiveTab] = useState<'pending' | 'verified' | 'not verified' | 'all'>('all');
   const [usersPage, setUsersPage] = useState(1);
   const [usersHasMore, setUsersHasMore] = useState(false);
@@ -48,6 +59,15 @@ export const AdminDashboard = () => {
   const [loadingMore, setLoadingMore] = useState(false);
   const [perfMetrics, setPerfMetrics] = useState<any | null>(null);
   const [perfRefreshing, setPerfRefreshing] = useState(false);
+
+  const changeMainTab = (next: 'individual' | 'business' | 'gigs' | 'performance') => {
+    const order = { individual: 0, business: 1, gigs: 2, performance: 3 };
+    setTabDirection(order[next] >= order[mainTab] ? 1 : -1);
+    setMainTab(next);
+    if (next === 'performance') {
+      void refreshPerformanceMetrics();
+    }
+  };
 
   // Suspension & Deletion Modals
   const [suspendModalOpen, setSuspendModalOpen] = useState(false);
@@ -62,8 +82,24 @@ export const AdminDashboard = () => {
   // Search & Sorting
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearchQuery = useDebouncedValue(searchQuery, 200);
-  const [sortField, setSortField] = useState<'dateJoined' | 'verificationStatus' | 'suspensionState'>('dateJoined');
+  const [sortField, setSortField] = useState<'name' | 'dateJoined' | 'verificationStatus' | 'suspensionState'>('dateJoined');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [gigSortField, setGigSortField] = useState<'title' | 'price' | 'createdAt'>('createdAt');
+  const [gigSortOrder, setGigSortOrder] = useState<'asc' | 'desc'>('desc');
+
+  // Flush pending gig delete on unmount
+  useEffect(() => {
+    return () => {
+      if (deleteGigTimerRef.current !== null) {
+        window.clearTimeout(deleteGigTimerRef.current);
+      }
+      const pending = pendingDeleteGigRef.current;
+      if (pending) {
+        pendingDeleteGigRef.current = null;
+        void backend.deleteGig(pending.gig.id);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!user || user.role !== 'admin') {
@@ -191,7 +227,11 @@ export const AdminDashboard = () => {
   }).sort((a, b) => {
     let comparison = 0;
     
-    if (sortField === 'dateJoined') {
+    if (sortField === 'name') {
+      const nameA = (a.role === 'business' ? a.companyName : a.username) || '';
+      const nameB = (b.role === 'business' ? b.companyName : b.username) || '';
+      comparison = nameA.localeCompare(nameB);
+    } else if (sortField === 'dateJoined') {
       const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
       const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
       comparison = dateA - dateB;
@@ -216,6 +256,18 @@ export const AdminDashboard = () => {
     const seller = usersById.get(g.sellerId) || g.seller;
     const sellerName = (seller?.username || seller?.companyName || '').toLowerCase();
     return title.includes(q) || desc.includes(q) || cat.includes(q) || sellerName.includes(q);
+  }).sort((a, b) => {
+    let comparison = 0;
+    if (gigSortField === 'title') {
+      comparison = getLocalizedGig(a, locale).title.localeCompare(getLocalizedGig(b, locale).title);
+    } else if (gigSortField === 'price') {
+      comparison = (a.price || 0) - (b.price || 0);
+    } else {
+      const da = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const db = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      comparison = da - db;
+    }
+    return gigSortOrder === 'desc' ? -comparison : comparison;
   });
 
   const pendingIndividualCount = users.filter(u => u.role === 'individual' && u.verificationLabel === 'pending').length;
@@ -357,20 +409,86 @@ export const AdminDashboard = () => {
     }
   };
 
-  const confirmDeleteGig = async () => {
-    if (deleteGigTarget) {
-      const target = deleteGigTarget;
-      const prevGigs = gigs;
-      setGigs(prev => prev.filter(g => g.id !== target.id));
-      setDeleteGigTarget(null);
-      try {
-        await backend.deleteGig(target.id);
-      } catch (err) {
-        console.error('Delete gig failed, rolling back:', err);
-        setGigs(prevGigs);
-      }
+  const commitPendingGigDelete = async () => {
+    if (deleteGigTimerRef.current !== null) {
+      window.clearTimeout(deleteGigTimerRef.current);
+      deleteGigTimerRef.current = null;
+    }
+    const pending = pendingDeleteGigRef.current;
+    if (!pending) return;
+    pendingDeleteGigRef.current = null;
+    setPendingDeleteGig(null);
+    try {
+      await backend.deleteGig(pending.gig.id);
+    } catch (err) {
+      console.error('Delete gig failed, rolling back:', err);
+      setGigs(prev => {
+        if (prev.some(g => g.id === pending.gig.id)) return prev;
+        const next = [...prev];
+        next.splice(Math.min(pending.index, next.length), 0, pending.gig);
+        return next;
+      });
     }
   };
+
+  const triggerDeleteGigWithUndo = (target: ServiceGig) => {
+    const index = gigs.findIndex(g => g.id === target.id);
+    if (index === -1) return;
+    if (pendingDeleteGigRef.current) {
+      void commitPendingGigDelete();
+    }
+    setGigs(prev => prev.filter(g => g.id !== target.id));
+    pendingDeleteGigRef.current = { gig: target, index };
+    setPendingDeleteGig({ gig: target, index, token: Date.now() });
+    deleteGigTimerRef.current = window.setTimeout(() => {
+      void commitPendingGigDelete();
+    }, 6000);
+  };
+
+  const handleUndoDeleteGig = () => {
+    if (deleteGigTimerRef.current !== null) {
+      window.clearTimeout(deleteGigTimerRef.current);
+      deleteGigTimerRef.current = null;
+    }
+    const pending = pendingDeleteGigRef.current;
+    pendingDeleteGigRef.current = null;
+    setPendingDeleteGig(null);
+    if (!pending) return;
+    setGigs(prev => {
+      if (prev.some(g => g.id === pending.gig.id)) return prev;
+      const next = [...prev];
+      next.splice(Math.min(pending.index, next.length), 0, pending.gig);
+      return next;
+    });
+  };
+
+  const toggleUserSort = (field: 'name' | 'dateJoined' | 'verificationStatus' | 'suspensionState') => {
+    if (sortField === field) {
+      setSortOrder(s => s === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortField(field);
+      setSortOrder(field === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  const toggleGigSort = (field: 'title' | 'price' | 'createdAt') => {
+    if (gigSortField === field) {
+      setGigSortOrder(s => s === 'asc' ? 'desc' : 'asc');
+    } else {
+      setGigSortField(field);
+      setGigSortOrder(field === 'title' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderSortIcon = (active: boolean, order: 'asc' | 'desc') => (
+    <motion.span
+      animate={{ rotate: active ? (order === 'asc' ? 0 : 180) : 0, opacity: active ? 1 : 0.45 }}
+      transition={SPRING_SNAPPY}
+      className="inline-flex items-center"
+    >
+      {active ? <ArrowUp size={13} className="text-gold" /> : <ArrowUpDown size={13} />}
+    </motion.span>
+  );
 
   const getLabelColor = (label: string) => {
     if (label === 'verified') return 'text-gold bg-gold/15 border border-gold/40';
@@ -424,50 +542,64 @@ export const AdminDashboard = () => {
           </div>
         </div>
 
-        {/* Top-Level Tabs */}
-        <div className="flex gap-1.5 sm:gap-4 border-b border-cream/10 overflow-x-auto scrollbar-none">
-          <button 
-            onClick={() => setMainTab('individual')}
-            className={`flex-1 min-w-[90px] py-2.5 sm:py-4 text-xs sm:text-base md:text-lg font-bold rounded-t-xl sm:rounded-t-2xl transition-colors border-b-4 flex items-center justify-center gap-1 sm:gap-2 ${mainTab === 'individual' ? 'bg-espresso border-gold text-gold' : 'bg-espresso/40 border-transparent text-cream/50 hover:bg-espresso hover:text-cream'}`}
-            aria-selected={mainTab === 'individual'}
-          >
-            <span>Individuals</span>
-            {pendingIndividualCount > 0 && (
-              <span className="bg-gold text-coffee-dark text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full">{pendingIndividualCount}</span>
-            )}
-          </button>
-          <button 
-            onClick={() => setMainTab('business')}
-            className={`flex-1 min-w-[90px] py-2.5 sm:py-4 text-xs sm:text-base md:text-lg font-bold rounded-t-xl sm:rounded-t-2xl transition-colors border-b-4 flex items-center justify-center gap-1 sm:gap-2 ${mainTab === 'business' ? 'bg-espresso border-gold text-gold' : 'bg-espresso/40 border-transparent text-cream/50 hover:bg-espresso hover:text-cream'}`}
-            aria-selected={mainTab === 'business'}
-          >
-            <span>Businesses</span>
-            {pendingBusinessCount > 0 && (
-              <span className="bg-gold text-coffee-dark text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full">{pendingBusinessCount}</span>
-            )}
-          </button>
-          <button 
-            onClick={() => setMainTab('gigs')}
-            className={`flex-1 min-w-[90px] py-2.5 sm:py-4 text-xs sm:text-base md:text-lg font-bold rounded-t-xl sm:rounded-t-2xl transition-colors border-b-4 flex items-center justify-center gap-1 sm:gap-2 ${mainTab === 'gigs' ? 'bg-espresso border-gold text-gold' : 'bg-espresso/40 border-transparent text-cream/50 hover:bg-espresso hover:text-cream'}`}
-            aria-selected={mainTab === 'gigs'}
-          >
-            <Layers size={15} />
-            <span className="hidden sm:inline">Marketplace</span> Gigs
-            <span className="bg-white/10 text-cream text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full">{gigs.length}</span>
-          </button>
-          <button 
-            onClick={() => { setMainTab('performance'); refreshPerformanceMetrics(); }}
-            className={`flex-1 min-w-[90px] py-2.5 sm:py-4 text-xs sm:text-base md:text-lg font-bold rounded-t-xl sm:rounded-t-2xl transition-colors border-b-4 flex items-center justify-center gap-1 sm:gap-2 ${mainTab === 'performance' ? 'bg-espresso border-gold text-gold' : 'bg-espresso/40 border-transparent text-cream/50 hover:bg-espresso hover:text-cream'}`}
-            aria-selected={mainTab === 'performance'}
-          >
-            <Activity size={15} />
-            <span>Perf &amp; RUM</span>
-          </button>
-        </div>
+        {/* Top-Level Sliding Tabs */}
+        <SlidingTabs<'individual' | 'business' | 'gigs' | 'performance'>
+          layoutId="adminMainTabHighlight"
+          value={mainTab}
+          onChange={changeMainTab}
+          items={[
+            {
+              value: 'individual',
+              label: <span>Individuals</span>,
+              badge: pendingIndividualCount > 0 ? (
+                <span className="bg-gold text-coffee-dark text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full">
+                  <AnimatedCounter value={pendingIndividualCount} />
+                </span>
+              ) : undefined,
+            },
+            {
+              value: 'business',
+              label: <span>Businesses</span>,
+              badge: pendingBusinessCount > 0 ? (
+                <span className="bg-gold text-coffee-dark text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full">
+                  <AnimatedCounter value={pendingBusinessCount} />
+                </span>
+              ) : undefined,
+            },
+            {
+              value: 'gigs',
+              label: (
+                <>
+                  <Layers size={15} />
+                  <span className="hidden sm:inline">Marketplace</span> Gigs
+                </>
+              ),
+              badge: (
+                <span className="bg-white/10 text-cream text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded-full">
+                  <AnimatedCounter value={gigs.length} />
+                </span>
+              ),
+            },
+            {
+              value: 'performance',
+              label: (
+                <>
+                  <Activity size={15} />
+                  <span>Perf &amp; RUM</span>
+                </>
+              ),
+            },
+          ]}
+          containerClassName="gap-1.5 sm:gap-3 border-b border-cream/10 overflow-x-auto scrollbar-none pb-0"
+          tabClassName="flex-1 min-w-[96px] py-2.5 sm:py-4 text-xs sm:text-base md:text-lg font-bold rounded-t-xl sm:rounded-t-2xl"
+          activeTabClassName="text-gold"
+          inactiveTabClassName="text-cream/55 hover:text-cream"
+          indicatorClassName="bg-espresso border-b-4 border-gold rounded-t-xl sm:rounded-t-2xl"
+        />
 
-        {/* Content Container */}
-        <div className="bg-espresso rounded-2xl border border-cream/10 p-3 sm:p-6 shadow-xl">
-          
+        {/* Content Container — Interruptible Directional Slide */}
+        <div className="bg-espresso rounded-2xl border border-cream/10 p-3 sm:p-6 shadow-xl overflow-hidden">
+          <DirectionalSlide slideKey={mainTab} direction={tabDirection} distance={34}>
           {mainTab !== 'performance' && (
           <div className="flex flex-col md:flex-row md:items-center justify-between mb-6 gap-4">
             <h2 className="text-lg font-medium flex items-center gap-2">
@@ -487,32 +619,22 @@ export const AdminDashboard = () => {
               />
 
               {mainTab !== 'gigs' && (
-                <div className="flex bg-coffee-dark p-1 rounded-lg border border-cream/10 text-sm overflow-x-auto w-full sm:w-auto">
-                  <button 
-                    onClick={() => setActiveTab('all')}
-                    className={`px-3 py-1.5 rounded-md whitespace-nowrap transition-colors ${activeTab === 'all' ? 'bg-espresso text-gold font-bold shadow-sm' : 'text-cream/60 hover:text-cream'}`}
-                  >
-                    All ({users.filter(u => u.role === mainTab).length})
-                  </button>
-                  <button 
-                    onClick={() => setActiveTab('pending')}
-                    className={`px-3 py-1.5 rounded-md whitespace-nowrap transition-colors ${activeTab === 'pending' ? 'bg-espresso text-gold font-bold shadow-sm' : 'text-cream/60 hover:text-cream'}`}
-                  >
-                    Pending ({users.filter(u => u.role === mainTab && u.verificationLabel === 'pending').length})
-                  </button>
-                  <button 
-                    onClick={() => setActiveTab('verified')}
-                    className={`px-3 py-1.5 rounded-md whitespace-nowrap transition-colors ${activeTab === 'verified' ? 'bg-espresso text-gold font-bold shadow-sm' : 'text-cream/60 hover:text-cream'}`}
-                  >
-                    Verified ({users.filter(u => u.role === mainTab && u.verificationLabel === 'verified').length})
-                  </button>
-                  <button 
-                    onClick={() => setActiveTab('not verified')}
-                    className={`px-3 py-1.5 rounded-md whitespace-nowrap transition-colors ${activeTab === 'not verified' ? 'bg-espresso text-gold font-bold shadow-sm' : 'text-cream/60 hover:text-cream'}`}
-                  >
-                    Rejected ({users.filter(u => u.role === mainTab && u.verificationLabel === 'not verified').length})
-                  </button>
-                </div>
+                <SlidingTabs<'all' | 'pending' | 'verified' | 'not verified'>
+                  layoutId="adminSubTabHighlight"
+                  value={activeTab}
+                  onChange={setActiveTab}
+                  items={[
+                    { value: 'all', label: <>All (<AnimatedCounter value={users.filter(u => u.role === mainTab).length} />)</> },
+                    { value: 'pending', label: <>Pending (<AnimatedCounter value={users.filter(u => u.role === mainTab && u.verificationLabel === 'pending').length} />)</> },
+                    { value: 'verified', label: <>Verified (<AnimatedCounter value={users.filter(u => u.role === mainTab && u.verificationLabel === 'verified').length} />)</> },
+                    { value: 'not verified', label: <>Rejected (<AnimatedCounter value={users.filter(u => u.role === mainTab && u.verificationLabel === 'not verified').length} />)</> },
+                  ]}
+                  containerClassName="bg-coffee-dark p-1 rounded-lg border border-cream/10 text-sm overflow-x-auto w-full sm:w-auto"
+                  tabClassName="px-3 py-1.5 rounded-md text-xs sm:text-sm"
+                  activeTabClassName="text-gold font-bold"
+                  inactiveTabClassName="text-cream/60 hover:text-cream"
+                  indicatorClassName="bg-espresso rounded-md shadow-sm"
+                />
               )}
             </div>
           </div>
@@ -530,31 +652,45 @@ export const AdminDashboard = () => {
                   <thead>
                     <tr className="border-b border-cream/10 text-cream/60 text-xs uppercase tracking-wider">
                       <th 
-                        className="pb-4 font-semibold pl-4 cursor-pointer hover:text-cream transition-colors group"
-                        onClick={() => {
-                          setSortField('dateJoined');
-                          setSortOrder(s => s === 'asc' ? 'desc' : 'asc');
-                        }}
+                        className="pb-4 font-semibold pl-4 cursor-pointer hover:text-cream transition-colors select-none"
+                        onClick={() => toggleUserSort('name')}
                       >
-                        <div className="flex items-center gap-1">User / Company {sortField === 'dateJoined' && <ArrowUpDown size={14} className="opacity-50" />}</div>
+                        <div className="flex items-center gap-1.5">User / Company {renderSortIcon(sortField === 'name', sortOrder)}</div>
                       </th>
-                      <th className="pb-4 font-semibold">Verification & Golden Tick</th>
+                      <th
+                        className="pb-4 font-semibold cursor-pointer hover:text-cream transition-colors select-none"
+                        onClick={() => toggleUserSort('verificationStatus')}
+                      >
+                        <div className="flex items-center gap-1.5">Verification {renderSortIcon(sortField === 'verificationStatus', sortOrder)}</div>
+                      </th>
                       <th 
-                        className="pb-4 font-semibold cursor-pointer hover:text-cream transition-colors group"
-                        onClick={() => {
-                          setSortField('suspensionState');
-                          setSortOrder(s => s === 'asc' ? 'desc' : 'asc');
-                        }}
+                        className="pb-4 font-semibold cursor-pointer hover:text-cream transition-colors select-none"
+                        onClick={() => toggleUserSort('suspensionState')}
                       >
-                        <div className="flex items-center gap-1">Account State {sortField === 'suspensionState' && <ArrowUpDown size={14} className="opacity-50" />}</div>
+                        <div className="flex items-center gap-1.5">Account State {renderSortIcon(sortField === 'suspensionState', sortOrder)}</div>
                       </th>
-                      <th className="pb-4 font-semibold">Profile & KYC</th>
+                      <th
+                        className="pb-4 font-semibold cursor-pointer hover:text-cream transition-colors select-none"
+                        onClick={() => toggleUserSort('dateJoined')}
+                        title="Sort by date joined"
+                      >
+                        <div className="flex items-center gap-1.5">Profile &amp; KYC {renderSortIcon(sortField === 'dateJoined', sortOrder)}</div>
+                      </th>
                       <th className="pb-4 font-semibold text-right pr-4">Admin Controls</th>
                     </tr>
                   </thead>
                   <tbody>
+                    <AnimatePresence mode="popLayout">
                     {filteredUsers.map(u => (
-                      <tr key={u.id} className="border-b border-cream/5 hover:bg-white/5 transition-colors">
+                      <motion.tr
+                        key={u.id}
+                        layout
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.96 }}
+                        transition={SPRING_SNAPPY}
+                        className="border-b border-cream/5 hover:bg-white/5 transition-colors"
+                      >
                         <td className="py-4 pl-4 flex items-center gap-3">
                            <div className="relative">
                              <OptimizedImage
@@ -680,8 +816,9 @@ export const AdminDashboard = () => {
                             </button>
                           </div>
                         </td>
-                      </tr>
+                      </motion.tr>
                     ))}
+                    </AnimatePresence>
                   </tbody>
                 </table>
                 {usersHasMore && (
@@ -711,20 +848,44 @@ export const AdminDashboard = () => {
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-cream/10 text-cream/60 text-xs uppercase tracking-wider">
-                      <th className="pb-4 font-semibold pl-4">Service Gig</th>
+                      <th
+                        className="pb-4 font-semibold pl-4 cursor-pointer hover:text-cream transition-colors select-none"
+                        onClick={() => toggleGigSort('title')}
+                      >
+                        <div className="flex items-center gap-1.5">Service Gig {renderSortIcon(gigSortField === 'title', gigSortOrder)}</div>
+                      </th>
                       <th className="pb-4 font-semibold">Seller</th>
                       <th className="pb-4 font-semibold">Category</th>
-                      <th className="pb-4 font-semibold">Price (FCFA)</th>
-                      <th className="pb-4 font-semibold">Date Created</th>
+                      <th
+                        className="pb-4 font-semibold cursor-pointer hover:text-cream transition-colors select-none"
+                        onClick={() => toggleGigSort('price')}
+                      >
+                        <div className="flex items-center gap-1.5">Price (FCFA) {renderSortIcon(gigSortField === 'price', gigSortOrder)}</div>
+                      </th>
+                      <th
+                        className="pb-4 font-semibold cursor-pointer hover:text-cream transition-colors select-none"
+                        onClick={() => toggleGigSort('createdAt')}
+                      >
+                        <div className="flex items-center gap-1.5">Date Created {renderSortIcon(gigSortField === 'createdAt', gigSortOrder)}</div>
+                      </th>
                       <th className="pb-4 font-semibold text-right pr-4">Admin Actions</th>
                     </tr>
                   </thead>
                   <tbody>
+                    <AnimatePresence mode="popLayout">
                     {filteredGigs.map(g => {
                       const seller = usersById.get(g.sellerId) || g.seller;
                       const localizedGig = getLocalizedGig(g, locale);
                       return (
-                        <tr key={g.id} className="border-b border-cream/5 hover:bg-white/5 transition-colors">
+                        <motion.tr
+                          key={g.id}
+                          layout
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, x: -24, scale: 0.96 }}
+                          transition={SPRING_SNAPPY}
+                          className="border-b border-cream/5 hover:bg-white/5 transition-colors"
+                        >
                           <td className="py-4 pl-4 flex items-center gap-3">
                             <div className="w-14 h-10 rounded-lg overflow-hidden bg-black/40 border border-cream/10 shrink-0">
                               {g.mediaType === 'video' ? (
@@ -770,16 +931,17 @@ export const AdminDashboard = () => {
                           </td>
                           <td className="py-4 pr-4 text-right">
                             <button 
-                              onClick={() => setDeleteGigTarget(g)}
-                              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-sm"
+                              onClick={() => triggerDeleteGigWithUndo(g)}
+                              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
                               aria-label={`Delete gig ${localizedGig.title}`}
                             >
                               <Trash2 size={14} /> Delete Gig
                             </button>
                           </td>
-                        </tr>
+                        </motion.tr>
                       );
                     })}
+                    </AnimatePresence>
                   </tbody>
                 </table>
                 {gigsHasMore && (
@@ -831,7 +993,7 @@ export const AdminDashboard = () => {
                       <p className="text-[11px] uppercase tracking-wider text-cream/50 font-bold mb-1">Cluster &amp; Region</p>
                       <p className="text-base font-bold text-cream">pid-{perfMetrics.process?.pid || 'primary'}</p>
                       <p className="text-xs text-cream/60 mt-1">
-                        Memory: {perfMetrics.process?.memoryMb ?? 0} MB • Region: {perfMetrics.pool?.serverRegion || 'unknown'}
+                        Memory: <AnimatedCounter value={perfMetrics.process?.memoryMb ?? 0} suffix=" MB" /> • Region: {perfMetrics.pool?.serverRegion || 'unknown'}
                       </p>
                       <p className="text-xs text-gold mt-1">
                         DB Region: {perfMetrics.pool?.dbRegion || 'unknown'} ({perfMetrics.pool?.regionAligned ? 'Co-located' : 'Check alignment'})
@@ -842,27 +1004,27 @@ export const AdminDashboard = () => {
                       <p className="text-[11px] uppercase tracking-wider text-cream/50 font-bold mb-1">Cache ({perfMetrics.cache?.backend || 'memory-lru'})</p>
                       <p className="text-base font-bold text-cream">
                         {(perfMetrics.cache?.hits ?? 0) + (perfMetrics.cache?.misses ?? 0) > 0
-                          ? `${(((perfMetrics.cache?.hits ?? 0) / ((perfMetrics.cache?.hits ?? 0) + (perfMetrics.cache?.misses ?? 0))) * 100).toFixed(1)}% Hit Rate`
+                          ? <AnimatedCounter value={((perfMetrics.cache?.hits ?? 0) / ((perfMetrics.cache?.hits ?? 0) + (perfMetrics.cache?.misses ?? 0))) * 100} decimals={1} suffix="% Hit Rate" />
                           : 'Warming up'}
                       </p>
                       <p className="text-xs text-cream/60 mt-1">
-                        Hits: {perfMetrics.cache?.hits ?? 0} • Misses: {perfMetrics.cache?.misses ?? 0}
+                        Hits: <AnimatedCounter value={perfMetrics.cache?.hits ?? 0} /> • Misses: <AnimatedCounter value={perfMetrics.cache?.misses ?? 0} />
                       </p>
                       <p className="text-xs text-cream/50 mt-1">
-                        Writes: {perfMetrics.cache?.writes ?? 0} • Invalidations: {perfMetrics.cache?.invalidations ?? 0}
+                        Writes: <AnimatedCounter value={perfMetrics.cache?.writes ?? 0} /> • Invalidations: <AnimatedCounter value={perfMetrics.cache?.invalidations ?? 0} />
                       </p>
                     </div>
 
                     <div className="bg-coffee-dark border border-cream/10 rounded-xl p-4">
                       <p className="text-[11px] uppercase tracking-wider text-cream/50 font-bold mb-1">Background Queue</p>
                       <p className="text-base font-bold text-cream">
-                        {perfMetrics.queue?.completed ?? 0} Completed
+                        <AnimatedCounter value={perfMetrics.queue?.completed ?? 0} suffix=" Completed" />
                       </p>
                       <p className="text-xs text-cream/60 mt-1">
-                        Pending: {perfMetrics.queue?.pending ?? 0} • Active: {perfMetrics.queue?.active ?? 0}
+                        Pending: <AnimatedCounter value={perfMetrics.queue?.pending ?? 0} /> • Active: <AnimatedCounter value={perfMetrics.queue?.active ?? 0} />
                       </p>
                       <p className="text-xs text-cream/50 mt-1">
-                        Avg: {perfMetrics.queue?.avgDurationMs ?? 0}ms • Failed: {perfMetrics.queue?.failed ?? 0}
+                        Avg: <AnimatedCounter value={perfMetrics.queue?.avgDurationMs ?? 0} suffix="ms" /> • Failed: <AnimatedCounter value={perfMetrics.queue?.failed ?? 0} />
                       </p>
                     </div>
 
@@ -933,6 +1095,7 @@ export const AdminDashboard = () => {
             </div>
           )}
 
+          </DirectionalSlide>
         </div>
 
       </div>
@@ -1103,8 +1266,8 @@ export const AdminDashboard = () => {
                         </div>
                       </div>
                       <button 
-                        onClick={() => setDeleteGigTarget(g)}
-                        className="px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-bold transition-colors flex items-center gap-1 shrink-0"
+                        onClick={() => triggerDeleteGigWithUndo(g)}
+                        className="px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-bold transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
                       >
                         <Trash2 size={13} /> Delete Gig
                       </button>
@@ -1159,43 +1322,21 @@ export const AdminDashboard = () => {
         </div>
       )}
 
-      {/* Delete Gig Confirmation Modal */}
-      {deleteGigTarget && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex justify-center items-center p-4">
-          <div className="bg-[#2D1B17] border-2 border-red-500/30 rounded-2xl p-6 max-w-md w-full shadow-2xl relative">
-            <button 
-              onClick={() => setDeleteGigTarget(null)}
-              className="absolute top-4 right-4 text-white/50 hover:text-white"
-              aria-label="Close dialog"
-            >
-              <X size={20} />
-            </button>
-            <h2 className="text-xl font-bold font-display text-white flex items-center gap-2 mb-4">
-              <Trash2 className="text-red-500" /> Delete Service Gig
-            </h2>
-            <p className="text-white/70 text-sm mb-4">
-              Are you sure you want to permanently delete this gig: <b className="text-cream">"{getLocalizedGig(deleteGigTarget, locale).title}"</b>?
-            </p>
-            <p className="text-xs text-white/50 mb-6">
-              This will remove the listing from the marketplace immediately.
-            </p>
-            <div className="flex gap-4">
-               <button 
-                 onClick={() => setDeleteGigTarget(null)}
-                 className="flex-1 py-3 bg-white/5 hover:bg-white/10 text-white font-bold rounded-xl transition-colors text-sm"
-               >
-                 Cancel
-               </button>
-               <button 
-                 onClick={confirmDeleteGig}
-                 className="flex-1 py-3 bg-red-600 hover:bg-red-500 text-white font-bold rounded-xl transition-colors text-sm"
-               >
-                 Delete Gig
-               </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Animated Undo Delete Toast */}
+      <UndoToast
+        visible={Boolean(pendingDeleteGig)}
+        toastKey={pendingDeleteGig?.token}
+        message={
+          pendingDeleteGig
+            ? `Deleted "${getLocalizedGig(pendingDeleteGig.gig, locale).title}"`
+            : ''
+        }
+        undoLabel="Undo"
+        onUndo={handleUndoDeleteGig}
+        onDismiss={() => {
+          void commitPendingGigDelete();
+        }}
+      />
 
       {/* Suspend Modal */}
       {suspendModalOpen && (

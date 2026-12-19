@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useNavigate } from 'react-router-dom';
-import { Bell, LogOut, Settings } from 'lucide-react';
+import { Bell, LogOut, Settings, X } from 'lucide-react';
 import { SmartDiagnoseSearch } from '../components/SmartDiagnoseSearch';
 import { backend } from '../services/backend';
 import { AppNotification } from '../services/types';
@@ -13,6 +13,13 @@ import { usePageSeo } from '../utils/seo';
 import { usePageVisible } from '../utils/usePerformance';
 import { OptimizedImage } from '../components/OptimizedImage';
 import { MarketplaceGridSkeleton } from '../components/Skeletons';
+import {
+  DirectionalSlide,
+  ExpandableButton,
+  MorphIcon,
+  SlidingTabs,
+  SPRING_TACTILE,
+} from '../components/MotionPrimitives';
 
 const BuyerHome = lazy(() => import('./BuyerHome').then((m) => ({ default: m.BuyerHome })));
 const SellerDashboard = lazy(() =>
@@ -163,26 +170,20 @@ export const MarketplaceLayout = () => {
             </motion.div>
 
             {/* Mode Switcher */}
-            <div className="flex bg-cream-alt p-0.5 sm:p-1 rounded-full border border-coffee/10 relative shrink-0">
-              {['buyer', 'seller'].map((m) => (
-                <button
-                  key={m}
-                  onClick={() => setMode(m as any)}
-                  className={`relative px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold z-10 transition-colors ${
-                    mode === m ? 'text-cream' : 'text-coffee/60 hover:text-coffee'
-                  }`}
-                >
-                  {m === 'buyer' ? (locale === 'en' ? 'Buy' : 'Acheter') : (locale === 'en' ? 'Sell' : 'Vendre')}
-                  {mode === m && (
-                    <motion.div
-                      layoutId="navModePill"
-                      className="absolute inset-0 bg-coffee rounded-full -z-10 shadow-md"
-                      transition={{ type: "spring", stiffness: 300, damping: 20 }}
-                    />
-                  )}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs<'buyer' | 'seller'>
+              layoutId="navModePill"
+              value={mode}
+              onChange={(m) => setMode(m)}
+              items={[
+                { value: 'buyer', label: locale === 'en' ? 'Buy' : 'Acheter' },
+                { value: 'seller', label: locale === 'en' ? 'Sell' : 'Vendre' },
+              ]}
+              containerClassName="bg-cream-alt p-0.5 sm:p-1 rounded-full border border-coffee/10 shrink-0"
+              tabClassName="px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-semibold"
+              activeTabClassName="text-cream"
+              inactiveTabClassName="text-coffee/60 hover:text-coffee"
+              indicatorClassName="bg-coffee rounded-full shadow-md"
+            />
           </div>
 
           <div className="flex-1 max-w-xl mx-4 lg:mx-8 hidden lg:block">
@@ -197,36 +198,43 @@ export const MarketplaceLayout = () => {
           <div className="flex items-center gap-1.5 sm:gap-4 shrink-0">
             
             {/* Language */}
-            <div className="flex items-center gap-1 border-r border-coffee/10 pr-1.5 sm:pr-3">
-              <button 
-                onClick={() => setLocale('en')}
-                className={`text-[10px] sm:text-xs font-bold transition-colors ${locale === 'en' ? 'text-coffee' : 'text-coffee/40 hover:text-coffee/80'}`}
-              >
-                EN
-              </button>
-              <span className="text-coffee/20 text-[10px] sm:text-xs">|</span>
-              <button 
-                onClick={() => setLocale('fr')}
-                className={`text-[10px] sm:text-xs font-medium transition-colors ${locale === 'fr' ? 'text-coffee' : 'text-coffee/40 hover:text-coffee/80'}`}
-              >
-                FR
-              </button>
+            <div className="border-r border-coffee/10 pr-1.5 sm:pr-3">
+              <SlidingTabs<'en' | 'fr'>
+                layoutId="marketLocalePill"
+                value={locale}
+                onChange={setLocale}
+                items={[
+                  { value: 'en', label: 'EN', ariaLabel: 'English' },
+                  { value: 'fr', label: 'FR', ariaLabel: 'Français' },
+                ]}
+                containerClassName="bg-cream-alt p-0.5 rounded-full border border-coffee/10"
+                tabClassName="px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-bold"
+                activeTabClassName="text-cream"
+                inactiveTabClassName="text-coffee/50 hover:text-coffee"
+                indicatorClassName="bg-coffee rounded-full shadow-xs"
+              />
             </div>
 
-            {/* Notifications */}
+            {/* Notifications with Morphing Icon */}
             <div className="relative group shrink-0">
               <motion.button 
-                whileHover={{ scale: 1.1 }}
-                whileTap={{ scale: 0.95 }}
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.92 }}
+                transition={SPRING_TACTILE}
                 onClick={toggleDropdown}
-                className={`relative transition-colors flex items-center justify-center p-1 sm:p-2 ${unreadCount > 0 ? 'text-coffee' : 'text-coffee/40 hover:text-coffee/80'}`}
+                className={`relative transition-colors flex items-center justify-center p-1 sm:p-2 rounded-full cursor-pointer ${dropdownOpen || unreadCount > 0 ? 'text-coffee' : 'text-coffee/45 hover:text-coffee/85'}`}
                 aria-label="Notifications"
               >
-                <Bell size={17} className="sm:w-5 sm:h-5" />
-                {unreadCount > 0 && (
+                <MorphIcon
+                  active={dropdownOpen}
+                  defaultIcon={<Bell size={17} className="sm:w-5 sm:h-5" />}
+                  activeIcon={<X size={17} className="sm:w-5 sm:h-5" />}
+                />
+                {unreadCount > 0 && !dropdownOpen && (
                   <motion.span 
                     initial={{ scale: 0 }} animate={{ scale: 1 }}
-                    className="absolute top-0 right-0 bg-gold text-coffee text-[8px] sm:text-[10px] w-3 h-3 rounded-full flex items-center justify-center font-bold"
+                    transition={SPRING_TACTILE}
+                    className="absolute top-0 right-0 bg-gold text-coffee text-[8px] sm:text-[10px] w-3.5 h-3.5 rounded-full flex items-center justify-center font-bold tabular-nums"
                   >
                     {unreadCount}
                   </motion.span>
@@ -325,38 +333,30 @@ export const MarketplaceLayout = () => {
                 </div>
               </motion.button>
               
-              <motion.button 
-                whileHover={{ scale: 1.05 }} 
-                whileTap={{ scale: 0.95 }} 
-                onClick={logout} 
-                className="flex items-center justify-center gap-1 p-1.5 sm:px-3 sm:py-1.5 bg-red-50 text-red-500 border border-red-100 hover:bg-red-500 hover:text-white rounded-xl transition-colors shadow-sm shrink-0"
-                title={locale === 'en' ? 'Log Out' : 'Déconnexion'}
-              >
-                <LogOut size={13} className="sm:w-3.5 sm:h-3.5" />
-                <span className="hidden sm:inline text-[10px] sm:text-xs font-bold whitespace-nowrap">{locale === 'en' ? 'Log Out' : 'Déconnexion'}</span>
-              </motion.button>
+              <ExpandableButton
+                icon={<LogOut size={14} className="sm:w-4 sm:h-4" />}
+                label={locale === 'en' ? 'Log Out' : 'Déconnexion'}
+                onClick={logout}
+                className="p-2 bg-red-50 text-red-500 border border-red-100 hover:bg-red-500 hover:text-white rounded-xl transition-colors shadow-sm shrink-0 text-[11px] sm:text-xs font-bold"
+              />
             </div>
 
           </div>
         </div>
       </motion.nav>
 
-      {/* Main Content Area */}
+      {/* Main Content Area — Interruptible Directional Slide */}
       <main className="flex-1 overflow-x-hidden relative w-full max-w-[100vw]">
-        <AnimatePresence mode="wait">
-          <motion.div
-             key={mode}
-             initial={{ opacity: 0, x: mode === 'buyer' ? -20 : 20 }}
-             animate={{ opacity: 1, x: 0 }}
-             exit={{ opacity: 0, x: mode === 'buyer' ? 20 : -20 }}
-             transition={{ duration: 0.3 }}
-             className="h-full"
-          >
-            <Suspense fallback={<div className="max-w-7xl mx-auto p-6"><MarketplaceGridSkeleton /></div>}>
-              {mode === 'buyer' ? <BuyerHome /> : <SellerDashboard />}
-            </Suspense>
-          </motion.div>
-        </AnimatePresence>
+        <DirectionalSlide
+          slideKey={mode}
+          direction={mode === 'seller' ? 1 : -1}
+          distance={42}
+          className="h-full"
+        >
+          <Suspense fallback={<div className="max-w-7xl mx-auto p-6"><MarketplaceGridSkeleton /></div>}>
+            {mode === 'buyer' ? <BuyerHome /> : <SellerDashboard />}
+          </Suspense>
+        </DirectionalSlide>
       </main>
 
       {/* Modals */}

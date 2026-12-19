@@ -3310,10 +3310,12 @@ async function startServer() {
             if (translated.category_fr) payload.category_fr = translated.category_fr;
           }
         } catch (trErr) {
-          console.warn(
-            'Auto-translation during gig save deferred:',
-            trErr instanceof Error ? trErr.message : 'Translation error'
-          );
+          const msg = trErr instanceof Error ? trErr.message : 'Translation error';
+          if (trErr instanceof TranslationConfigError && trErr.status === 503) {
+            console.info('Auto-translation during gig save deferred:', msg);
+          } else {
+            console.warn('Auto-translation during gig save deferred:', msg);
+          }
         }
       }
 

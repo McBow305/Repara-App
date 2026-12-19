@@ -16,9 +16,16 @@ import {
   Smartphone,
   RefreshCw,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import { HoneypotField, useSpamGuard } from '../utils/spamProtection';
 import { usePageSeo } from '../utils/seo';
+import {
+  DirectionalSlide,
+  MagneticButton,
+  MorphIcon,
+  SlidingTabs,
+  SpotlightCard,
+} from '../components/MotionPrimitives';
 
 export const AuthPage = () => {
   const [searchParams] = useSearchParams();
@@ -31,8 +38,26 @@ export const AuthPage = () => {
     initialTab as 'freelancer' | 'business'
   );
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
-
   const [flowState, setFlowState] = useState<'form' | 'businessDocs' | 'forgotPassword' | 'adminSetup'>('form');
+  const [slideDirection, setSlideDirection] = useState(1);
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
+
+  const changeFlowState = (next: 'form' | 'businessDocs' | 'forgotPassword' | 'adminSetup', dir?: number) => {
+    const order = { form: 0, businessDocs: 1, forgotPassword: 1, adminSetup: 1 };
+    setSlideDirection(dir ?? (order[next] >= order[flowState] ? 1 : -1));
+    setFlowState(next);
+  };
+
+  const changeAuthMode = (next: 'login' | 'signup') => {
+    setSlideDirection(next === 'signup' ? 1 : -1);
+    setAuthMode(next);
+  };
+
+  const changeRoleMode = (next: 'freelancer' | 'business') => {
+    setSlideDirection(next === 'business' ? 1 : -1);
+    setRoleMode(next);
+    setFlowState('form');
+  };
 
   // Dynamic SEO Meta Titles & Descriptions
   const seoTitle =
@@ -452,64 +477,64 @@ export const AuthPage = () => {
 
   return (
     <div className="min-h-screen bg-futuristic flex flex-col items-center justify-center p-3 sm:p-6 relative overflow-x-hidden w-full max-w-[100vw] py-12 sm:py-6">
-      <div className="absolute top-3 right-3 sm:top-6 sm:right-6 z-50 flex items-center gap-1.5 sm:gap-2 bg-coffee/80 backdrop-blur-md p-1 rounded-full border border-cream/20">
-        <button
-          onClick={() => setLocale('en')}
-          className={`px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium transition-all ${
-            locale === 'en' ? 'bg-cream text-coffee' : 'text-cream hover:bg-white/10'
-          }`}
-        >
-          EN
-        </button>
-        <button
-          onClick={() => setLocale('fr')}
-          className={`px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium transition-all ${
-            locale === 'fr' ? 'bg-cream text-coffee' : 'text-cream hover:bg-white/10'
-          }`}
-        >
-          FR
-        </button>
+      <div className="absolute top-3 right-3 sm:top-6 sm:right-6 z-50">
+        <SlidingTabs<'en' | 'fr'>
+          layoutId="authLocalePill"
+          value={locale}
+          onChange={setLocale}
+          items={[
+            { value: 'en', label: 'EN', ariaLabel: 'English' },
+            { value: 'fr', label: 'FR', ariaLabel: 'Français' },
+          ]}
+          containerClassName="gap-1 bg-coffee/80 backdrop-blur-md p-1 rounded-full border border-cream/20"
+          tabClassName="px-2.5 sm:px-3 py-1 rounded-full text-xs sm:text-sm font-medium"
+          activeTabClassName="text-coffee font-bold"
+          inactiveTabClassName="text-cream hover:text-gold"
+          indicatorClassName="bg-cream rounded-full shadow-sm"
+        />
       </div>
 
-      <div
+      <SpotlightCard
+        spotlightColor="rgba(255, 215, 0, 0.1)"
+        spotlightSize={320}
         className={`w-full ${
           flowState === 'businessDocs' ? 'max-w-2xl' : 'max-w-md'
-        } bg-coffee-dark border border-cream/20 rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] overflow-hidden transition-all duration-300 mx-auto`}
+        } bg-coffee-dark border border-cream/20 rounded-2xl shadow-[0_10px_40px_rgba(0,0,0,0.5)] transition-[max-width] duration-300 mx-auto`}
       >
         {(authMode === 'login' || flowState === 'form') && flowState !== 'adminSetup' && (
-            <div className="flex bg-coffee/50">
-              <button
-                className={`flex-1 py-3 sm:py-4 px-2 flex items-center justify-center gap-1.5 sm:gap-2 font-display text-xs sm:text-sm font-medium transition-colors ${
-                  roleMode === 'freelancer'
-                    ? 'bg-coffee-dark text-gold border-t-2 border-gold'
-                    : 'text-cream/60 hover:text-cream'
-                }`}
-                onClick={() => {
-                  setRoleMode('freelancer');
-                  setFlowState('form');
-                }}
-              >
-                <UserIcon size={16} className="shrink-0" />
-                <span>{locale === 'en' ? 'Standard User' : 'Utilisateur Standard'}</span>
-              </button>
-              <button
-                className={`flex-1 py-3 sm:py-4 px-2 flex items-center justify-center gap-1.5 sm:gap-2 font-display text-xs sm:text-sm font-medium transition-colors ${
-                  roleMode === 'business'
-                    ? 'bg-coffee-dark text-gold border-t-2 border-gold'
-                    : 'text-cream/60 hover:text-cream'
-                }`}
-                onClick={() => {
-                  setRoleMode('business');
-                  setFlowState('form');
-                }}
-              >
-                <Briefcase size={16} className="shrink-0" />
-                <span>{locale === 'en' ? 'For Business' : 'Pour Entreprise'}</span>
-              </button>
-            </div>
-          )}
+          <SlidingTabs<'freelancer' | 'business'>
+            layoutId="authRoleTab"
+            value={roleMode}
+            onChange={changeRoleMode}
+            items={[
+              {
+                value: 'freelancer',
+                label: (
+                  <>
+                    <UserIcon size={16} className="shrink-0" />
+                    <span>{locale === 'en' ? 'Standard User' : 'Utilisateur Standard'}</span>
+                  </>
+                ),
+              },
+              {
+                value: 'business',
+                label: (
+                  <>
+                    <Briefcase size={16} className="shrink-0" />
+                    <span>{locale === 'en' ? 'For Business' : 'Pour Entreprise'}</span>
+                  </>
+                ),
+              },
+            ]}
+            containerClassName="bg-coffee/50 w-full"
+            tabClassName="flex-1 py-3 sm:py-4 px-2 font-display text-xs sm:text-sm font-medium"
+            activeTabClassName="text-gold"
+            inactiveTabClassName="text-cream/60 hover:text-cream"
+            indicatorClassName="bg-coffee-dark border-t-2 border-gold"
+          />
+        )}
 
-        <div className="p-4 sm:p-8">
+        <div className="p-4 sm:p-8 relative z-10">
           <div className="text-center mb-6 sm:mb-8">
             <h2 className="text-xl sm:text-2xl font-display font-bold text-cream">
               {flowState === 'adminSetup'
@@ -561,15 +586,13 @@ export const AuthPage = () => {
             </div>
           )}
 
-          <AnimatePresence mode="wait">
+          <DirectionalSlide
+            slideKey={`${flowState}-${authMode}-${roleMode}-${pinResetStep}`}
+            direction={slideDirection}
+            distance={30}
+          >
             {flowState === 'form' && (
-              <motion.div
-                key="form"
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: 20 }}
-                transition={{ duration: 0.25 }}
-              >
+              <div>
                 <form onSubmit={handleSubmit} className="space-y-4 relative">
                   <HoneypotField value={spamGuard.honeypot} onChange={spamGuard.setHoneypot} />
 
@@ -668,13 +691,27 @@ export const AuthPage = () => {
                     <label className="block text-sm font-medium text-cream/80 mb-1">
                       {locale === 'en' ? 'Password / PIN' : 'Mot de passe / PIN'}
                     </label>
-                    <input
-                      type="password"
-                      required
-                      value={formData.password}
-                      onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                      className="w-full bg-coffee border border-cream/20 rounded-lg px-4 py-2.5 text-cream focus:outline-none focus:border-gold transition-colors"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showAuthPassword ? 'text' : 'password'}
+                        required
+                        value={formData.password}
+                        onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                        className="w-full bg-coffee border border-cream/20 rounded-lg pl-4 pr-11 py-2.5 text-cream focus:outline-none focus:border-gold transition-colors"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAuthPassword(prev => !prev)}
+                        aria-label={showAuthPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-cream/55 hover:text-gold transition-colors cursor-pointer"
+                      >
+                        <MorphIcon
+                          active={showAuthPassword}
+                          defaultIcon={<Eye size={17} />}
+                          activeIcon={<EyeOff size={17} />}
+                        />
+                      </button>
+                    </div>
                   </div>
 
                   {authMode === 'login' && (
@@ -687,7 +724,7 @@ export const AuthPage = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            setFlowState('adminSetup');
+                            changeFlowState('adminSetup', 1);
                             setError('');
                             spamGuard.resetTimer();
                           }}
@@ -700,7 +737,7 @@ export const AuthPage = () => {
                       <button
                         type="button"
                         onClick={() => {
-                          setFlowState('forgotPassword');
+                          changeFlowState('forgotPassword', 1);
                           setPinResetStep('request');
                           setPinResetIdentifier(formData.username || formData.email || '');
                           setError('');
@@ -791,10 +828,10 @@ export const AuthPage = () => {
                     </div>
                   )}
 
-                  <button
+                  <MagneticButton
                     type="submit"
                     disabled={loading}
-                    className="w-full mt-6 bg-cream text-coffee font-display font-bold py-3 rounded-lg hover:bg-gold transition-colors disabled:opacity-50"
+                    className="w-full mt-6 bg-cream text-coffee font-display font-bold py-3 rounded-lg hover:bg-gold transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     {loading
                       ? locale === 'en'
@@ -803,7 +840,7 @@ export const AuthPage = () => {
                       : authMode === 'login'
                       ? t('auth.login')
                       : t('auth.signup')}
-                  </button>
+                  </MagneticButton>
                 </form>
 
                 <div className="mt-6 text-center text-sm text-cream/60">
@@ -812,10 +849,10 @@ export const AuthPage = () => {
                       {locale === 'en' ? "Don't have an account? " : 'Pas encore de compte ? '}
                       <button
                         onClick={() => {
-                          setAuthMode('signup');
+                          changeAuthMode('signup');
                           spamGuard.resetTimer();
                         }}
-                        className="text-gold font-medium hover:underline"
+                        className="text-gold font-medium hover:underline cursor-pointer"
                       >
                         {t('auth.signup')}
                       </button>
@@ -825,25 +862,22 @@ export const AuthPage = () => {
                       {locale === 'en' ? 'Already have an account? ' : 'Déjà un compte ? '}
                       <button
                         onClick={() => {
-                          setAuthMode('login');
+                          changeAuthMode('login');
                           spamGuard.resetTimer();
                         }}
-                        className="text-gold font-medium hover:underline"
+                        className="text-gold font-medium hover:underline cursor-pointer"
                       >
                         {t('auth.login')}
                       </button>
                     </p>
                   )}
                 </div>
-              </motion.div>
+              </div>
             )}
 
             {flowState === 'adminSetup' && (
               <motion.form
                 key="adminSetup"
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -20 }}
                 onSubmit={handleAdminSetupSubmit}
                 className="space-y-4 relative"
               >
@@ -903,11 +937,11 @@ export const AuthPage = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setFlowState('form');
+                    changeFlowState('form', -1);
                     setError('');
                     spamGuard.resetTimer();
                   }}
-                  className="w-full text-xs text-cream/60 hover:text-gold pt-1"
+                  className="w-full text-xs text-cream/60 hover:text-gold pt-1 cursor-pointer"
                 >
                   {locale === 'en' ? '← Back to Login' : '← Retour à la connexion'}
                 </button>
@@ -915,12 +949,7 @@ export const AuthPage = () => {
             )}
 
             {flowState === 'businessDocs' && (
-              <motion.form
-                key="docs"
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -20 }}
-                transition={{ duration: 0.25 }}
+              <form
                 onSubmit={handleBusinessDocsSubmit}
                 className="space-y-6 relative"
               >
@@ -1055,18 +1084,11 @@ export const AuthPage = () => {
                     )}
                   </button>
                 </div>
-              </motion.form>
+              </form>
             )}
 
             {flowState === 'forgotPassword' && (
-              <motion.div
-                key="forgotPassword"
-                initial={{ opacity: 0, x: 20 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -20 }}
-                transition={{ duration: 0.25 }}
-                className="space-y-4"
-              >
+              <div className="space-y-4">
                 {pinResetStep === 'request' && (
                   <form onSubmit={handleRequestPinReset} className="space-y-4 relative">
                     <HoneypotField value={spamGuard.honeypot} onChange={spamGuard.setHoneypot} />
@@ -1197,7 +1219,11 @@ export const AuthPage = () => {
                           onClick={() => setShowNewPin(!showNewPin)}
                           className="text-xs text-cream/50 hover:text-gold flex items-center gap-1"
                         >
-                          {showNewPin ? <EyeOff size={13} /> : <Eye size={13} />}
+                          <MorphIcon
+                            active={showNewPin}
+                            defaultIcon={<Eye size={13} />}
+                            activeIcon={<EyeOff size={13} />}
+                          />
                           {showNewPin
                             ? locale === 'en'
                               ? 'Hide'
@@ -1327,11 +1353,11 @@ export const AuthPage = () => {
                     </div>
                   </div>
                 )}
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
+          </DirectionalSlide>
         </div>
-      </div>
+      </SpotlightCard>
 
       <footer className="mt-6 flex flex-wrap justify-center items-center gap-4 text-xs text-cream/60">
         <button onClick={() => navigate('/legal?tab=terms')} className="hover:text-gold transition-colors">

@@ -14,6 +14,12 @@ import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 import { useDebouncedValue, usePageVisible } from '../utils/usePerformance';
 import { OptimizedImage } from '../components/OptimizedImage';
 import { MarketplaceGridSkeleton } from '../components/Skeletons';
+import {
+  AnimatedCounter,
+  SpotlightCard,
+  SpringButton,
+  SPRING_SNAPPY,
+} from '../components/MotionPrimitives';
 
 const RatingModal = lazy(() =>
   import('../components/RatingModal').then((m) => ({ default: m.RatingModal }))
@@ -32,20 +38,27 @@ interface GigCardProps {
   gig: ServiceGig;
   seller?: Partial<User>;
   locale: 'en' | 'fr';
+  isExpanded?: boolean;
+  onExpand: (gigId: string) => void;
   onSelectSeller: (sellerId: string) => void;
 }
 
-const GigCard = React.memo(({ gig, seller, locale, onSelectSeller }: GigCardProps) => {
+const GigCard = React.memo(({ gig, seller, locale, isExpanded, onExpand, onSelectSeller }: GigCardProps) => {
   const localized = getLocalizedGig(gig, locale);
   const sellerName = seller?.username || seller?.companyName || 'Repara Pro';
   return (
-    <motion.div
+    <SpotlightCard
       layout
+      layoutId={`buyer-gig-card-${gig.id}`}
       initial={{ opacity: 0, y: 14 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.95 }}
-      whileHover={{ y: -4, transition: { duration: 0.25, ease: 'easeOut' } }}
-      className="bg-white rounded-2xl overflow-hidden border border-coffee/10 hover:shadow-[0_12px_40px_rgba(75,48,39,0.1)] transition-shadow group flex flex-col"
+      animate={{ opacity: isExpanded ? 0.35 : 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.92 }}
+      whileHover={{ y: -4 }}
+      transition={SPRING_SNAPPY}
+      spotlightColor="rgba(255, 215, 0, 0.14)"
+      spotlightSize={240}
+      className="bg-white rounded-2xl border border-coffee/10 hover:shadow-[0_12px_40px_rgba(75,48,39,0.12)] transition-shadow group flex flex-col cursor-pointer"
+      onClick={() => onExpand(gig.id)}
     >
       <div className="relative h-48 overflow-hidden bg-coffee/5">
         <OptimizedImage
@@ -54,13 +67,16 @@ const GigCard = React.memo(({ gig, seller, locale, onSelectSeller }: GigCardProp
           fallbackName={localized.title}
           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
         />
-        <div className="absolute top-3 right-3 bg-white/90 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-bold text-coffee flex items-center gap-1 shadow-sm">
+        <div className="absolute top-3 right-3 bg-white/90 backdrop-blur-sm px-3 py-1 rounded-full text-xs font-bold text-coffee flex items-center gap-1 shadow-sm tabular-nums">
           {gig.price.toLocaleString()} FCFA
         </div>
       </div>
-      <div className="p-5 flex-1 flex flex-col">
+      <div className="p-5 flex-1 flex flex-col relative z-20">
         <div
-          onClick={() => onSelectSeller(gig.sellerId)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelectSeller(gig.sellerId);
+          }}
           className="flex items-center gap-3 mb-3 cursor-pointer group/seller"
           title={locale === 'en' ? 'View specialist profile & reviews' : 'Voir le profil & les avis du spécialiste'}
         >
@@ -96,21 +112,24 @@ const GigCard = React.memo(({ gig, seller, locale, onSelectSeller }: GigCardProp
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1 text-gold">
               <Star size={14} className="fill-gold" />
-              <span className="text-sm font-bold text-coffee">4.8</span>
-              <span className="text-xs text-coffee/50">(42)</span>
+              <span className="text-sm font-bold text-coffee tabular-nums">4.8</span>
+              <span className="text-xs text-coffee/50 tabular-nums">(42)</span>
             </div>
-            <span className="font-bold text-coffee">{gig.price.toLocaleString()} FCFA</span>
+            <span className="font-bold text-coffee tabular-nums">{gig.price.toLocaleString()} FCFA</span>
           </div>
-          <button
+          <SpringButton
             type="button"
-            onClick={() => onSelectSeller(gig.sellerId)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectSeller(gig.sellerId);
+            }}
             className="w-full py-3 bg-gold text-coffee-dark font-bold text-sm rounded-xl hover:bg-yellow-400 shadow-[0_0_15px_rgba(255,215,0,0.3)] transition-colors cursor-pointer"
           >
             {locale === 'en' ? 'Hire Now' : 'Engager maintenant'}
-          </button>
+          </SpringButton>
         </div>
       </div>
-    </motion.div>
+    </SpotlightCard>
   );
 });
 
@@ -133,6 +152,16 @@ export const BuyerHome = () => {
   const [activityOrder, setActivityOrder] = useState<Order | null>(null);
   
   const [selectedSellerId, setSelectedSellerId] = useState<string | null>(null);
+  const [expandedGigId, setExpandedGigId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!expandedGigId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpandedGigId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expandedGigId]);
 
   // Modals for confirmation to avoid blocked window.confirm
   const [hireConfirmGig, setHireConfirmGig] = useState<ServiceGig | null>(null);
@@ -602,8 +631,11 @@ export const BuyerHome = () => {
 
         {/* My Orders Mini-dashboard for handshake */}
         <div id="my-orders-table" className="bg-white rounded-2xl p-6 shadow-[0_4px_20px_rgba(75,48,39,0.05)] border border-coffee/5 relative">
-           <h3 className="font-display font-bold text-lg mb-4 flex items-center gap-2">
-             <Clock size={18} /> {locale === 'en' ? 'My Orders' : 'Mes Commandes'}
+           <h3 className="font-display font-bold text-lg mb-4 flex items-center justify-between gap-2">
+             <span className="flex items-center gap-2">
+               <Clock size={18} /> {locale === 'en' ? 'My Orders' : 'Mes Commandes'}
+             </span>
+             <AnimatedCounter value={orders.length} className="text-sm font-bold text-coffee/60" />
            </h3>
            {orders.length === 0 && (
              <p className="text-sm text-coffee/50">
@@ -651,11 +683,15 @@ export const BuyerHome = () => {
       {/* Main Grid */}
       <div className="flex-1">
         
-        {/* Search Hero Area */}
-        <div className="bg-coffee-dark text-cream rounded-2xl sm:rounded-3xl p-4 sm:p-8 mb-6 sm:mb-8 relative overflow-hidden shadow-xl">
-          <div className="absolute top-0 right-0 w-64 h-64 bg-gold/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2"></div>
-          <div className="relative z-10 max-w-xl">
-             <h2 className="text-xl sm:text-3xl font-display font-bold mb-2 sm:mb-3">
+        {/* Search Hero Area with Mouse Spotlight */}
+        <SpotlightCard
+          spotlightColor="rgba(255, 215, 0, 0.14)"
+          spotlightSize={380}
+          className="bg-coffee-dark text-cream rounded-2xl sm:rounded-3xl p-4 sm:p-8 mb-6 sm:mb-8 shadow-xl"
+        >
+          <div className="absolute top-0 right-0 w-64 h-64 bg-gold/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2 pointer-events-none"></div>
+          <div className="relative z-20 max-w-xl">
+             <h2 className="text-xl sm:text-3xl font-display font-bold mb-2 sm:mb-3 text-cream">
                {locale === 'en' ? 'Find the right specialist for your problem.' : 'Trouvez le bon spécialiste pour votre problème.'}
              </h2>
              <p className="text-cream/80 text-xs sm:text-base mb-4 sm:mb-6">
@@ -665,7 +701,7 @@ export const BuyerHome = () => {
                 <SmartDiagnoseSearch onSearch={handleSearch} />
              </div>
           </div>
-        </div>
+        </SpotlightCard>
 
         {/* Cameroon 10 Regions Quick Filter Bar */}
         <div className="w-full max-w-full mb-6 overflow-x-auto pb-2 flex items-center gap-2 text-xs">
@@ -707,17 +743,29 @@ export const BuyerHome = () => {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-              {filteredAndSortedGigs.map(gig => (
-                <GigCard
-                  key={gig.id}
-                  gig={gig}
-                  seller={getSellerInfo(gig.sellerId, gig.seller)}
-                  locale={locale as 'en' | 'fr'}
-                  onSelectSeller={setSelectedSellerId}
-                />
-              ))}
+            <div className="flex items-center justify-between mb-3 px-1">
+              <p className="text-xs sm:text-sm font-medium text-coffee/65">
+                <AnimatedCounter value={filteredAndSortedGigs.length} className="font-bold text-coffee" />{' '}
+                {locale === 'en'
+                  ? filteredAndSortedGigs.length === 1 ? 'service available' : 'services available'
+                  : filteredAndSortedGigs.length === 1 ? 'service disponible' : 'services disponibles'}
+              </p>
             </div>
+            <motion.div layout className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+              <AnimatePresence mode="popLayout">
+                {filteredAndSortedGigs.map(gig => (
+                  <GigCard
+                    key={gig.id}
+                    gig={gig}
+                    seller={getSellerInfo(gig.sellerId, gig.seller)}
+                    locale={locale as 'en' | 'fr'}
+                    isExpanded={expandedGigId === gig.id}
+                    onExpand={setExpandedGigId}
+                    onSelectSeller={setSelectedSellerId}
+                  />
+                ))}
+              </AnimatePresence>
+            </motion.div>
             {gigsHasMore && (
               <div className="mt-8 text-center">
                 <button
@@ -735,6 +783,128 @@ export const BuyerHome = () => {
           </>
         )}
       </div>
+
+      {/* Expanding Service Card Overlay (grows from exact card slot) */}
+      <AnimatePresence>
+        {expandedGigId && (() => {
+          const expandedGig = gigs.find(g => g.id === expandedGigId);
+          if (!expandedGig) return null;
+          const localized = getLocalizedGig(expandedGig, locale);
+          const seller = getSellerInfo(expandedGig.sellerId, expandedGig.seller);
+          const sellerName = seller?.username || seller?.companyName || 'Repara Pro';
+          return (
+            <motion.div
+              key="expanded-gig-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              onClick={() => setExpandedGigId(null)}
+              className="fixed inset-0 z-50 bg-coffee-dark/70 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+            >
+              <motion.div
+                layoutId={`buyer-gig-card-${expandedGig.id}`}
+                transition={SPRING_SNAPPY}
+                onClick={(e) => e.stopPropagation()}
+                className="bg-white rounded-3xl overflow-hidden shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col border border-coffee/10"
+              >
+                <div className="relative h-56 sm:h-72 bg-coffee/5 shrink-0">
+                  <OptimizedImage
+                    src={expandedGig.mediaUrl}
+                    alt={localized.title}
+                    fallbackName={localized.title}
+                    className="w-full h-full object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setExpandedGigId(null)}
+                    aria-label={locale === 'en' ? 'Close preview' : 'Fermer'}
+                    className="absolute top-3 right-3 p-2 rounded-full bg-coffee-dark/70 hover:bg-coffee-dark text-cream transition-colors cursor-pointer"
+                  >
+                    <X size={18} />
+                  </button>
+                  <div className="absolute bottom-3 left-3 bg-white/95 backdrop-blur-sm px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-bold text-coffee shadow-md">
+                    <AnimatedCounter value={expandedGig.price} suffix=" FCFA" />
+                  </div>
+                </div>
+
+                <div className="p-5 sm:p-7 overflow-y-auto flex-1 flex flex-col gap-4">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div
+                      onClick={() => {
+                        setExpandedGigId(null);
+                        setSelectedSellerId(expandedGig.sellerId);
+                      }}
+                      className="flex items-center gap-3 cursor-pointer group"
+                    >
+                      <OptimizedImage
+                        src={seller?.profilePic}
+                        fallbackName={sellerName}
+                        alt={sellerName}
+                        className="w-11 h-11 rounded-full object-cover ring-2 ring-cream-alt group-hover:ring-gold transition-all"
+                        width={44}
+                        height={44}
+                      />
+                      <div>
+                        <p className="font-bold text-coffee flex items-center gap-1.5 group-hover:text-gold transition-colors">
+                          {sellerName}
+                          {Boolean(seller?.isVerified || seller?.verificationLabel === 'verified') && (
+                            <GoldenTick size={15} />
+                          )}
+                        </p>
+                        <p className="text-xs text-coffee/60 flex items-center gap-1">
+                          <MapPin size={11} /> {seller?.hqLocation || 'Douala'} · {localized.category}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 text-gold">
+                      <Star size={15} className="fill-gold" />
+                      <span className="text-sm font-bold text-coffee tabular-nums">4.8</span>
+                      <span className="text-xs text-coffee/50 tabular-nums">(42)</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className="text-xl sm:text-2xl font-display font-bold text-coffee mb-2">
+                      {localized.title}
+                    </h3>
+                    <p className="text-sm text-coffee/75 leading-relaxed whitespace-pre-line">
+                      {localized.description ||
+                        (locale === 'en'
+                          ? 'Professional service delivered directly on Repara with direct P2P agreement.'
+                          : 'Service professionnel livré directement sur Repara avec accord direct P2P.')}
+                    </p>
+                  </div>
+
+                  <div className="mt-auto pt-4 border-t border-coffee/10 flex flex-col sm:flex-row gap-3">
+                    <SpringButton
+                      type="button"
+                      onClick={() => {
+                        setExpandedGigId(null);
+                        setSelectedSellerId(expandedGig.sellerId);
+                      }}
+                      className="flex-1 py-3 px-4 bg-cream-alt hover:bg-cream border border-coffee/15 text-coffee font-bold text-sm rounded-xl transition-colors cursor-pointer"
+                    >
+                      {locale === 'en' ? 'View Full Profile & Reviews' : 'Voir le profil & avis'}
+                    </SpringButton>
+                    <SpringButton
+                      type="button"
+                      onClick={() => {
+                        const target = expandedGig;
+                        setExpandedGigId(null);
+                        handleHireService(target);
+                      }}
+                      className="flex-1 py-3 px-4 bg-gold hover:bg-yellow-400 text-coffee-dark font-bold text-sm rounded-xl shadow-[0_0_16px_rgba(255,215,0,0.3)] transition-colors cursor-pointer"
+                    >
+                      {locale === 'en' ? 'Hire Now' : 'Engager maintenant'}
+                    </SpringButton>
+                  </div>
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
+      </AnimatePresence>
 
       <AnimatePresence>
       {selectedSellerId && (() => {
