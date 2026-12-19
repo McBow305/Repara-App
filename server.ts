@@ -6,7 +6,6 @@ import crypto from 'crypto';
 import dns from 'dns/promises';
 import net from 'net';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI } from '@google/genai';
 import { Resend } from 'resend';
 import rateLimit from 'express-rate-limit';
 import { createClient as createSupabaseClient, SupabaseClient } from '@supabase/supabase-js';
@@ -27,6 +26,12 @@ import {
   getRumSummary,
   injectSsrShellIntoHtml,
 } from './server/infra.ts';
+import {
+  createServerGeminiClient,
+  translateGigsWithGemini,
+  needsBilingualTranslation,
+  TranslationConfigError,
+} from './server/gigTranslation.ts';
 
 // ==========================================
 // 1. FILE PATHS & PERSISTENT DATA STORES
@@ -915,6 +920,47 @@ function savePendingReset(userId: string, data: PendingReset) {
   writeJsonFile(PENDING_RESETS_FILE, resets);
 }
 
+const DEMO_USER_IDS = new Set<string>([
+  'a1111111-1111-4111-8111-111111111101',
+  'a2222222-2222-4222-8222-222222222202',
+  'a3333333-3333-4333-8333-333333333303',
+  'a4444444-4444-4444-8444-444444444404',
+  'a5555555-5555-4555-8555-555555555505',
+  'a6666666-6666-4666-8666-666666666606',
+  'a7777777-7777-4777-8777-777777777707',
+  'a8888888-8888-4888-8888-888888888808',
+  'a9999999-9999-4999-8999-999999999909',
+  'b1010101-1010-4010-8010-101010101010',
+]);
+
+const DEMO_GIG_IDS = new Set<string>([
+  'seed_gig_plumber',
+  'seed_gig_electrician',
+  'seed_gig_ac_tech',
+  'seed_gig_painter_nw',
+  'seed_gig_carpenter_west',
+  'seed_gig_welder_sw',
+  'seed_gig_generator_north',
+  'seed_gig_solar_fn',
+  'seed_gig_plumber_south',
+  'seed_gig_electrician_east',
+]);
+
+function isDemoAccount(user?: { id?: string; email?: string } | null): boolean {
+  if (!user) return false;
+  if (user.id && DEMO_USER_IDS.has(String(user.id))) return true;
+  if (user.email && String(user.email).trim().toLowerCase().endsWith('@repara.demo')) return true;
+  return false;
+}
+
+function isDemoGig(gig?: { id?: string; seller_id?: string; sellerId?: string } | null): boolean {
+  if (!gig) return false;
+  if (gig.id && DEMO_GIG_IDS.has(String(gig.id))) return true;
+  const sellerId = gig.seller_id || gig.sellerId;
+  if (sellerId && DEMO_USER_IDS.has(String(sellerId))) return true;
+  return false;
+}
+
 const DEFAULT_SEED_PROFILES: any[] = [
   {
     id: ADMIN_USER_ID,
@@ -934,137 +980,248 @@ const DEFAULT_SEED_PROFILES: any[] = [
     skills: [],
     created_at: '2026-01-01T00:00:00.000Z',
   },
-  {
-    id: 'a1111111-1111-4111-8111-111111111101',
-    username: 'Junior Mbarga',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Master Plumber with 8+ years experience solving leaks, pipe fittings, and water heater installs across Douala.',
-    skills: ['Plumber', 'Pipe Fitting', 'Water Heaters', 'Leak Repair'],
-    hq_location: 'Akwa, Douala',
-    preferred_language: 'fr',
-  },
-  {
-    id: 'a2222222-2222-4222-8222-222222222202',
-    username: 'Solange Fotso',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Certified electrical engineer and residential technician. Specializing in circuit breakers, solar installations, and wiring.',
-    skills: ['Electrician', 'Solar Panels', 'Wiring', 'Circuit Breakers'],
-    hq_location: 'Bastos, Yaoundé',
-    preferred_language: 'en',
-  },
-  {
-    id: 'a3333333-3333-4333-8333-333333333303',
-    username: 'Yannick Onana',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Cooling systems and generator specialist. Fast recharge, compressor repair, and regular maintenance.',
-    skills: ['AC Technician', 'Generator Repair', 'Refrigeration'],
-    hq_location: 'Bonapriso, Douala',
-    preferred_language: 'fr',
-  },
-  {
-    id: 'a4444444-4444-4444-8444-444444444404',
-    username: 'Paulina Nkwenti',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Professional interior and exterior painting contractor with 7 years of work in Bamenda.',
-    skills: ['Painting', 'Waterproofing', 'Wall Finishing'],
-    hq_location: 'Commercial Avenue, Bamenda (Northwest)',
-    preferred_language: 'en',
-  },
-  {
-    id: 'a5555555-5555-4555-8555-555555555505',
-    username: 'Fabrice Tcheutchoua',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Master carpenter and cabinet maker in Bafoussam.',
-    skills: ['Carpentry', 'Cabinet Making', 'Roof Framing'],
-    hq_location: 'Bafoussam (West Region)',
-    preferred_language: 'fr',
-  },
-  {
-    id: 'a6666666-6666-4666-8666-666666666606',
-    username: 'Divine Enow',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Certified arc and MIG welder serving Buea and Limbe.',
-    skills: ['Welder', 'Metal Fabrication', 'Burglar Proofing'],
-    hq_location: 'Molyko, Buea (Southwest)',
-    preferred_language: 'en',
-  },
-  {
-    id: 'a7777777-7777-4777-8777-777777777707',
-    username: 'Oumarou Bouba',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Diesel generator and electric pump mechanic serving Garoua.',
-    skills: ['Generator Repair', 'Industrial Motors', 'Water Pumps'],
-    hq_location: 'Garoua (North Region)',
-    preferred_language: 'fr',
-  },
-  {
-    id: 'a8888888-8888-4888-8888-888888888808',
-    username: 'Ibrahim Bello',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Solar technician and renewable energy specialist in Maroua.',
-    skills: ['Solar Panels', 'Inverters', 'Backup Power'],
-    hq_location: 'Maroua (Far North Region)',
-    preferred_language: 'fr',
-  },
-  {
-    id: 'a9999999-9999-4999-8999-999999999909',
-    username: 'Jean-Pierre Mvondo',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Experienced plumbing and maritime pipeline technician in Kribi.',
-    skills: ['Plumber', 'Pool Maintenance', 'Drainage Systems'],
-    hq_location: 'Kribi (South Region)',
-    preferred_language: 'fr',
-  },
-  {
-    id: 'b1010101-1010-4010-8010-101010101010',
-    username: 'Samuel Ndongo',
-    role: 'individual',
-    is_verified: true,
-    verification_label: 'verified',
-    profile_pic:
-      'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=400&fm=webp&auto=format&fit=crop&q=78',
-    bio: 'Certified building electrician in Bertoua.',
-    skills: ['Electrician', 'Industrial Wiring', 'Panel Upgrades'],
-    hq_location: 'Bertoua (East Region)',
-    preferred_language: 'fr',
-  },
 ];
+
+async function purgeDemoAccountsAndGigs() {
+  try {
+    // 1. Purge demo entries from local JSON stores if present
+    if (fs.existsSync(USER_PROFILES_FILE)) {
+      const profiles = readJsonFile<Record<string, any>>(USER_PROFILES_FILE, {});
+      let changed = false;
+      for (const [id, prof] of Object.entries(profiles)) {
+        if (isDemoAccount({ id, email: prof?.email })) {
+          delete profiles[id];
+          changed = true;
+        }
+      }
+      if (changed) writeJsonFile(USER_PROFILES_FILE, profiles);
+    }
+
+    if (fs.existsSync(USER_GIGS_FILE)) {
+      const gigs = readJsonFile<Record<string, any>>(USER_GIGS_FILE, {});
+      let changed = false;
+      for (const [id, gig] of Object.entries(gigs)) {
+        if (isDemoGig({ id, seller_id: gig?.seller_id, sellerId: gig?.sellerId })) {
+          delete gigs[id];
+          changed = true;
+        }
+      }
+      if (changed) writeJsonFile(USER_GIGS_FILE, gigs);
+    }
+
+    if (fs.existsSync(ORDERS_FILE)) {
+      const orders = readJsonFile<any[]>(ORDERS_FILE, []);
+      if (Array.isArray(orders)) {
+        const filtered = orders.filter(
+          (o) =>
+            !DEMO_USER_IDS.has(String(o?.buyer_id || o?.buyerId || '')) &&
+            !DEMO_USER_IDS.has(String(o?.seller_id || o?.sellerId || '')) &&
+            !DEMO_GIG_IDS.has(String(o?.gig_id || o?.gigId || ''))
+        );
+        if (filtered.length !== orders.length) writeJsonFile(ORDERS_FILE, filtered);
+      }
+    }
+
+    if (fs.existsSync(MESSAGES_FILE)) {
+      const messages = readJsonFile<any[]>(MESSAGES_FILE, []);
+      if (Array.isArray(messages)) {
+        const filtered = messages.filter(
+          (m) =>
+            !DEMO_USER_IDS.has(String(m?.sender_id || m?.senderId || '')) &&
+            !DEMO_USER_IDS.has(String(m?.receiver_id || m?.receiverId || ''))
+        );
+        if (filtered.length !== messages.length) writeJsonFile(MESSAGES_FILE, filtered);
+      }
+    }
+
+    if (fs.existsSync(REVIEWS_FILE)) {
+      const reviews = readJsonFile<any[]>(REVIEWS_FILE, []);
+      if (Array.isArray(reviews)) {
+        const filtered = reviews.filter(
+          (r) =>
+            !DEMO_USER_IDS.has(String(r?.reviewer_id || r?.reviewerId || '')) &&
+            !DEMO_USER_IDS.has(String(r?.reviewee_id || r?.revieweeId || ''))
+        );
+        if (filtered.length !== reviews.length) writeJsonFile(REVIEWS_FILE, filtered);
+      }
+    }
+
+    if (fs.existsSync(NOTIFICATIONS_FILE)) {
+      const notifications = readJsonFile<any[]>(NOTIFICATIONS_FILE, []);
+      if (Array.isArray(notifications)) {
+        const filtered = notifications.filter(
+          (n) => !DEMO_USER_IDS.has(String(n?.user_id || n?.userId || ''))
+        );
+        if (filtered.length !== notifications.length) writeJsonFile(NOTIFICATIONS_FILE, filtered);
+      }
+    }
+
+    // 2. Purge demo accounts & gigs from Supabase if connected
+    if (supabaseServer) {
+      await ensureServiceAuth();
+      const demoUserIdsArr = Array.from(DEMO_USER_IDS);
+      const demoGigIdsArr = Array.from(DEMO_GIG_IDS);
+
+      const { data: extraDemoProfiles } = await supabaseServer
+        .from('profiles')
+        .select('id')
+        .ilike('email', '%@repara.demo');
+      const allDemoUserIds = Array.from(
+        new Set([...demoUserIdsArr, ...(extraDemoProfiles || []).map((r: any) => String(r.id))])
+      );
+
+      if (allDemoUserIds.length > 0) {
+        const userListCsv = allDemoUserIds.join(',');
+        await supabaseServer.from('gigs').delete().in('seller_id', allDemoUserIds);
+        await supabaseServer.from('orders').delete().or(`buyer_id.in.(${userListCsv}),seller_id.in.(${userListCsv})`);
+        await supabaseServer.from('messages').delete().or(`sender_id.in.(${userListCsv}),receiver_id.in.(${userListCsv})`);
+        await supabaseServer.from('reviews').delete().or(`reviewer_id.in.(${userListCsv}),reviewee_id.in.(${userListCsv})`);
+        await supabaseServer.from('notifications').delete().in('user_id', allDemoUserIds);
+        await supabaseServer.from('username_index').delete().in('uid', allDemoUserIds);
+        await supabaseServer.from('profiles').delete().in('id', allDemoUserIds);
+      }
+
+      await supabaseServer.from('username_index').delete().ilike('email', '%@repara.demo');
+      await supabaseServer.from('gigs').delete().in('id', demoGigIdsArr);
+      await supabaseServer.from('orders').delete().in('gig_id', demoGigIdsArr);
+
+      await cacheStore.invalidatePrefix('users:');
+      await cacheStore.invalidatePrefix('gigs:');
+    }
+  } catch (err) {
+    console.warn('Demo data purge warning:', err instanceof Error ? err.message : 'Purge error');
+  }
+}
+
+function buildSupabaseProfilePayload(raw: Record<string, any>, userId: string): Record<string, any> {
+  const safeRole = raw.role === 'admin' ? 'admin' : raw.role === 'business' ? 'business' : 'individual';
+  const username = sanitizeString(raw.username || raw.company_name || '', 100);
+  const companyName = sanitizeString(raw.company_name || (safeRole === 'business' ? username : ''), 100);
+  const phone = sanitizeString(raw.phone || raw.company_phone || '', 50);
+  const companyPhone = sanitizeString(raw.company_phone || (safeRole === 'business' ? phone : ''), 50);
+  const email = typeof raw.email === 'string' ? raw.email.trim().toLowerCase() : '';
+  const nowIso = new Date().toISOString();
+
+  return {
+    id: userId,
+    username,
+    email,
+    phone,
+    role: safeRole,
+    is_verified: Boolean(raw.is_verified),
+    verification_label: ['not verified', 'pending', 'verified', 'rejected'].includes(raw.verification_label)
+      ? raw.verification_label
+      : 'not verified',
+    profile_pic: typeof raw.profile_pic === 'string' ? raw.profile_pic.trim() : '',
+    bio: sanitizeString(raw.bio || '', 1000),
+    skills: Array.isArray(raw.skills)
+      ? raw.skills.map((s: any) => sanitizeString(String(s), 50)).filter(Boolean).slice(0, 20)
+      : [],
+    id_images:
+      raw.id_images && typeof raw.id_images === 'object'
+        ? {
+            front: typeof raw.id_images.front === 'string' ? raw.id_images.front.trim() : '',
+            back: typeof raw.id_images.back === 'string' ? raw.id_images.back.trim() : '',
+          }
+        : { front: '', back: '' },
+    selfie_video: typeof raw.selfie_video === 'string' ? raw.selfie_video.trim() : '',
+    is_suspended: Boolean(raw.is_suspended),
+    suspension_reason: sanitizeString(raw.suspension_reason || '', 300),
+    preferred_language: raw.preferred_language === 'fr' ? 'fr' : 'en',
+    company_name: companyName,
+    company_phone: companyPhone,
+    hq_location: sanitizeString(raw.hq_location || '', 120),
+    registration_number: sanitizeString(raw.registration_number || '', 80),
+    document_url: typeof raw.document_url === 'string' ? raw.document_url.trim().slice(0, 5_000_000) : '',
+    website_url: sanitizeString(raw.website_url || '', 250),
+    team_members: Array.isArray(raw.team_members) ? raw.team_members : [],
+    buyer_data: raw.buyer_data && typeof raw.buyer_data === 'object' ? raw.buyer_data : { orders: [] },
+    seller_data: raw.seller_data && typeof raw.seller_data === 'object' ? raw.seller_data : { gigs: [], ratings: [] },
+    created_at: raw.created_at || nowIso,
+    updated_at: raw.updated_at || nowIso,
+  };
+}
+
+async function syncProfileToSupabase(
+  rawProfile: Record<string, any>,
+  options?: { previousUsername?: string }
+): Promise<{ synced: boolean; error?: string }> {
+  if (!supabaseServer) {
+    return { synced: false, error: 'Supabase not configured' };
+  }
+  const userId = String(rawProfile?.id || '').trim();
+  if (!userId || isDemoAccount({ id: userId, email: rawProfile?.email })) {
+    return { synced: false };
+  }
+
+  try {
+    await ensureServiceAuth();
+    const payload = buildSupabaseProfilePayload(rawProfile, userId);
+
+    const { error: profErr } = await supabaseServer
+      .from('profiles')
+      .upsert(payload, { onConflict: 'id' });
+
+    if (profErr) {
+      console.warn(
+        `[Supabase Sync] Failed to upsert profile (${userId}): ${profErr.message}. Verify SUPABASE_SERVICE_ROLE_KEY is configured and supabase_schema.sql has been run.`
+      );
+      return { synced: false, error: profErr.message };
+    }
+
+    const nextKey = (payload.username || payload.company_name || '').trim().toLowerCase();
+    const prevKey = (options?.previousUsername || '').trim().toLowerCase();
+    if (prevKey && nextKey && prevKey !== nextKey) {
+      const { error: delIdxErr } = await supabaseServer
+        .from('username_index')
+        .delete()
+        .eq('id', prevKey)
+        .eq('uid', userId);
+      if (delIdxErr) {
+        console.warn(`[Supabase Sync] Failed to remove old username_index (${prevKey}): ${delIdxErr.message}`);
+      }
+    }
+
+    if (nextKey) {
+      const { error: idxErr } = await supabaseServer.from('username_index').upsert(
+        {
+          id: nextKey,
+          email: payload.email || '',
+          uid: userId,
+        },
+        { onConflict: 'id' }
+      );
+      if (idxErr) {
+        console.warn(`[Supabase Sync] Failed to upsert username_index (${nextKey}): ${idxErr.message}`);
+      }
+    }
+
+    return { synced: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unknown Supabase sync error';
+    console.warn(`[Supabase Sync] Exception syncing profile (${userId}): ${msg}`);
+    return { synced: false, error: msg };
+  }
+}
+
+async function syncLocalProfilesToSupabase() {
+  if (!supabaseServer) return;
+  try {
+    await purgeDemoAccountsAndGigs();
+    const deletedSet = getDeletedUsers();
+    const storedProfiles = getStoredProfiles();
+    for (const [id, prof] of Object.entries(storedProfiles)) {
+      if (!id || deletedSet.has(id) || isDemoAccount({ id, email: prof?.email })) continue;
+      if (prof?.email && String(prof.email).endsWith('@repara.internal')) continue;
+      await syncProfileToSupabase({ ...prof, id });
+    }
+  } catch (err) {
+    console.warn(
+      '[Supabase Sync] Startup profile backfill warning:',
+      err instanceof Error ? err.message : 'Sync error'
+    );
+  }
+}
 
 // ==========================================
 // 8. FIELD-LEVEL PII & KYC PROJECTION
@@ -1334,11 +1491,13 @@ async function findMergedProfileById(userId: string): Promise<any | null> {
     sbData = data;
   }
 
+  if (DEMO_USER_IDS.has(userId)) return null;
   const stored = getStoredProfiles()[userId];
   const seed = DEFAULT_SEED_PROFILES.find((p) => p.id === userId);
   const overrides = getStoredVerifications();
 
   if (!sbData && !stored && !seed && !overrides[userId]) return null;
+  if (isDemoAccount(sbData) || isDemoAccount(stored)) return null;
 
   let merged = {
     ...(seed || {}),
@@ -1363,7 +1522,7 @@ async function findProfileByIdentifier(identifier: string): Promise<any | null> 
   const deletedSet = getDeletedUsers();
 
   const matchesProfile = (p: any) => {
-    if (!p || !p.id || deletedSet.has(p.id)) return false;
+    if (!p || !p.id || deletedSet.has(p.id) || isDemoAccount(p)) return false;
     if (p.id === identifier.trim()) return true;
     if ((p.username || '').toLowerCase() === clean) return true;
     if ((p.company_name || '').toLowerCase() === clean) return true;
@@ -1420,12 +1579,12 @@ function getAllProfilesMap(): Map<string, any> {
   const stored = getStoredProfiles();
 
   for (const seed of DEFAULT_SEED_PROFILES) {
-    if (!deletedSet.has(seed.id)) {
+    if (!deletedSet.has(seed.id) && !isDemoAccount(seed)) {
       map.set(seed.id, { ...seed });
     }
   }
   for (const [id, prof] of Object.entries(stored)) {
-    if (!id || deletedSet.has(id)) continue;
+    if (!id || deletedSet.has(id) || isDemoAccount({ id, email: prof?.email })) continue;
     const prev = map.get(id) || {};
     map.set(id, { ...prev, ...prof, id });
   }
@@ -1901,6 +2060,7 @@ async function startServer() {
         is_verified: true,
         verification_label: 'verified',
       });
+      await syncProfileToSupabase(adminProfile);
 
       const adminToken = issueSessionToken(ADMIN_USER_ID, 'admin', desiredUsername);
       setSessionCookie(req, res, 'repara_admin_session', adminToken);
@@ -1935,6 +2095,7 @@ async function startServer() {
         hqLocation,
         registrationNumber,
         documentUrl,
+        idImages,
         websiteUrl,
         preferredLanguage,
       } = req.body || {};
@@ -1958,6 +2119,21 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid document attachment format or disallowed file signature.' });
         return;
       }
+      let safeIdImages = { front: '', back: '' };
+      if (idImages && typeof idImages === 'object') {
+        if (idImages.front && !isSafeMediaUrl(idImages.front, { allowPdf: false, allowVideo: false })) {
+          res.status(400).json({ error: 'Invalid front ID image format or signature.' });
+          return;
+        }
+        if (idImages.back && !isSafeMediaUrl(idImages.back, { allowPdf: false, allowVideo: false })) {
+          res.status(400).json({ error: 'Invalid back ID image format or signature.' });
+          return;
+        }
+        safeIdImages = {
+          front: typeof idImages.front === 'string' ? idImages.front.trim() : '',
+          back: typeof idImages.back === 'string' ? idImages.back.trim() : '',
+        };
+      }
 
       const displayName =
         safeRole === 'business'
@@ -1980,54 +2156,79 @@ async function startServer() {
         return;
       }
 
+      const normalizedEmail = email.trim().toLowerCase();
+      const safePhone = sanitizeString(phone || companyPhone || '', 50);
+      const safeCompanyPhone = safeRole === 'business' ? sanitizeString(companyPhone || phone || '', 50) : '';
+      const safeHqLocation = sanitizeString(hqLocation || '', 120);
+      const safeRegistrationNumber = sanitizeString(registrationNumber || '', 80);
+      const safeWebsiteUrl = sanitizeString(websiteUrl || '', 250);
+      const safePreferredLanguage = preferredLanguage === 'fr' ? 'fr' : 'en';
+
       let userId: string = crypto.randomUUID();
 
       if (supabaseServer) {
         try {
-          const { data: authRes } = await supabaseServer.auth.signUp({
-            email: email.trim().toLowerCase(),
+          const { data: authRes, error: authErr } = await supabaseServer.auth.signUp({
+            email: normalizedEmail,
             password: password.trim(),
             options: {
-              data: { username: displayName, role: safeRole },
+              data: {
+                username: displayName,
+                display_name: displayName,
+                role: safeRole,
+                phone: safePhone,
+                company_name: safeRole === 'business' ? displayName : '',
+                company_phone: safeCompanyPhone,
+                hq_location: safeHqLocation,
+                registration_number: safeRegistrationNumber,
+                website_url: safeWebsiteUrl,
+                preferred_language: safePreferredLanguage,
+              },
             },
           });
+          if (authErr) {
+            console.warn('[Supabase Auth] signUp notice:', authErr.message);
+          }
           if (authRes?.user?.id) {
             userId = authRes.user.id;
           }
-        } catch {
-          // Continue with server profile store if Supabase Auth rate-limits or email confirmation disabled
+        } catch (authExc) {
+          console.warn('[Supabase Auth] signUp exception:', authExc instanceof Error ? authExc.message : 'Auth error');
         }
       }
 
-      const profileRecord = {
-        id: userId,
-        username: displayName,
-        email: email.trim().toLowerCase(),
-        phone: sanitizeString(phone || companyPhone || '', 50),
-        role: safeRole,
-        is_verified: false,
-        verification_label: 'not verified',
-        profile_pic: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=5C3A24&color=FAF3E7`,
-        bio: '',
-        skills: [],
-        id_images: { front: '', back: '' },
-        selfie_video: '',
-        preferred_language: preferredLanguage === 'fr' ? 'fr' : 'en',
-        company_name: safeRole === 'business' ? displayName : '',
-        company_phone: safeRole === 'business' ? sanitizeString(companyPhone || '', 50) : '',
-        hq_location: sanitizeString(hqLocation || '', 120),
-        registration_number: sanitizeString(registrationNumber || '', 80),
-        document_url:
-          typeof documentUrl === 'string' && documentUrl.trim()
-            ? documentUrl.trim().slice(0, 5_000_000)
-            : '',
-        website_url: sanitizeString(websiteUrl || '', 250),
-        team_members: [],
-        buyer_data: { orders: [] },
-        seller_data: { gigs: [], ratings: [] },
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
+      const profileRecord = buildSupabaseProfilePayload(
+        {
+          id: userId,
+          username: displayName,
+          email: normalizedEmail,
+          phone: safePhone,
+          role: safeRole,
+          is_verified: false,
+          verification_label: 'not verified',
+          profile_pic: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=5C3A24&color=FAF3E7`,
+          bio: '',
+          skills: [],
+          id_images: safeIdImages,
+          selfie_video: '',
+          preferred_language: safePreferredLanguage,
+          company_name: safeRole === 'business' ? displayName : '',
+          company_phone: safeCompanyPhone,
+          hq_location: safeHqLocation,
+          registration_number: safeRegistrationNumber,
+          document_url:
+            typeof documentUrl === 'string' && documentUrl.trim()
+              ? documentUrl.trim().slice(0, 5_000_000)
+              : '',
+          website_url: safeWebsiteUrl,
+          team_members: [],
+          buyer_data: { orders: [] },
+          seller_data: { gigs: [], ratings: [] },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        userId
+      );
 
       saveStoredPin(userId, password.trim(), [
         displayName,
@@ -2038,16 +2239,7 @@ async function startServer() {
       saveStoredProfile(userId, profileRecord);
       await cacheStore.invalidatePrefix('users:');
 
-      if (supabaseServer) {
-        try {
-          await supabaseServer.from('profiles').upsert(profileRecord);
-          await supabaseServer.from('username_index').upsert({
-            id: displayName.toLowerCase(),
-            email: profileRecord.email,
-            uid: userId,
-          });
-        } catch {}
-      }
+      await syncProfileToSupabase(profileRecord);
 
       const token = issueSessionToken(userId, safeRole, displayName, true);
       setSessionCookie(req, res, 'repara_session', token);
@@ -2492,7 +2684,7 @@ async function startServer() {
         const profilesMap = new Map<string, any>();
 
         for (const seed of DEFAULT_SEED_PROFILES) {
-          if (!deletedSet.has(seed.id) && seed.role !== 'admin') {
+          if (!deletedSet.has(seed.id) && !isDemoAccount(seed) && seed.role !== 'admin') {
             profilesMap.set(seed.id, { ...seed });
           }
         }
@@ -2501,20 +2693,20 @@ async function startServer() {
           await ensureServiceAuth();
           const columns = viewer.isAdmin
             ? 'id, username, email, phone, company_name, company_phone, hq_location, registration_number, document_url, website_url, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, team_members, buyer_data, seller_data, created_at, updated_at'
-            : 'id, username, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
+            : 'id, username, email, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
 
           const { data, error } = await (supabaseServer.from('profiles') as any).select(columns);
           if (error) console.warn('Supabase /api/users query warning:', error.message);
 
           for (const u of data || []) {
-            if (!u || !u.id || deletedSet.has(u.id)) continue;
+            if (!u || !u.id || deletedSet.has(u.id) || isDemoAccount(u)) continue;
             if (u.email && String(u.email).endsWith('@repara.internal')) continue;
             profilesMap.set(u.id, { ...(profilesMap.get(u.id) || {}), ...u });
           }
         }
 
         for (const [id, stored] of Object.entries(storedProfiles)) {
-          if (!id || deletedSet.has(id)) continue;
+          if (!id || deletedSet.has(id) || isDemoAccount({ id, email: stored?.email })) continue;
           if (stored.email && String(stored.email).endsWith('@repara.internal')) continue;
           profilesMap.set(id, { ...(profilesMap.get(id) || {}), ...stored, id });
         }
@@ -2726,28 +2918,8 @@ async function startServer() {
         id: userId,
       });
 
-      if (supabaseServer) {
-        try {
-          await ensureServiceAuth();
-          const upsertPayload = {
-            ...(existingProfile || {}),
-            ...supabaseUpdates,
-            id: userId,
-            role: existingProfile?.role || 'individual',
-          };
-          await supabaseServer.from('profiles').upsert(upsertPayload, { onConflict: 'id' });
-          const targetUsername = supabaseUpdates.username || supabaseUpdates.company_name;
-          if (targetUsername) {
-            await supabaseServer.from('username_index').upsert({
-              id: targetUsername.toLowerCase(),
-              email: supabaseUpdates.email || existingProfile?.email || '',
-              uid: userId,
-            });
-          }
-        } catch (sbErr) {
-          console.warn('Profile Supabase sync notice:', sbErr instanceof Error ? sbErr.message : 'Sync note');
-        }
-      }
+      const previousUsername = String(existingProfile?.username || existingProfile?.company_name || '').trim();
+      await syncProfileToSupabase(savedStored, { previousUsername });
 
       const finalUser = projectProfile(savedStored, { uid: req.uid, isAdmin: req.isAdmin });
       await Promise.all([
@@ -2775,25 +2947,18 @@ async function startServer() {
       const isVerified = status === 'verified';
       saveStoredVerification(userId, isVerified, status);
       const existing = await findMergedProfileById(userId);
-      saveStoredProfile(userId, {
+      const savedVerified = saveStoredProfile(userId, {
         ...(existing || {}),
         id: userId,
         verification_label: status,
         is_verified: isVerified,
+        updated_at: new Date().toISOString(),
         ...(isVerified ? { selfie_video: '' } : {}),
       });
 
       if (supabaseServer) {
-        await ensureServiceAuth();
-        const updatePayload: Record<string, any> = {
-          id: userId,
-          verification_label: status,
-          is_verified: isVerified,
-          updated_at: new Date().toISOString(),
-        };
-        if (isVerified) updatePayload.selfie_video = '';
-        await supabaseServer.from('profiles').upsert(updatePayload);
-        await supabaseServer.from('notifications').insert({
+        await syncProfileToSupabase(savedVerified);
+        const { error: notifErr } = await supabaseServer.from('notifications').insert({
           id: 'notif_' + Date.now(),
           user_id: userId,
           type: 'system',
@@ -2810,6 +2975,9 @@ async function startServer() {
           timestamp: new Date().toISOString(),
           is_read: false,
         });
+        if (notifErr) {
+          console.warn('[Supabase Sync] Verification notification warning:', notifErr.message);
+        }
       }
 
       logSecurityEvent('ADMIN_VERIFIED_USER', { targetUserId: userId, status }, req);
@@ -2834,10 +3002,13 @@ async function startServer() {
       });
       if (supabaseServer) {
         await ensureServiceAuth();
-        await supabaseServer
+        const { error: suspErr } = await supabaseServer
           .from('profiles')
-          .update({ is_suspended: Boolean(isSuspended), suspension_reason: cleanReason })
+          .update({ is_suspended: Boolean(isSuspended), suspension_reason: cleanReason, updated_at: new Date().toISOString() })
           .eq('id', userId);
+        if (suspErr) {
+          console.warn('[Supabase Sync] Suspend user warning:', suspErr.message);
+        }
       }
       logSecurityEvent('ADMIN_SUSPENDED_USER', { targetUserId: userId, isSuspended }, req);
       await Promise.all([cacheStore.invalidatePrefix('users:'), cacheStore.invalidatePrefix('gigs:')]);
@@ -2862,7 +3033,11 @@ async function startServer() {
       if (supabaseServer) {
         await ensureServiceAuth();
         await supabaseServer.from('gigs').delete().eq('seller_id', userId);
-        await supabaseServer.from('profiles').delete().eq('id', userId);
+        await supabaseServer.from('username_index').delete().eq('uid', userId);
+        const { error: delErr } = await supabaseServer.from('profiles').delete().eq('id', userId);
+        if (delErr) {
+          console.warn('[Supabase Sync] Delete user warning:', delErr.message);
+        }
       }
       logSecurityEvent('ADMIN_DELETED_USER', { targetUserId: userId }, req);
       await Promise.all([cacheStore.invalidatePrefix('users:'), cacheStore.invalidatePrefix('gigs:')]);
@@ -2910,169 +3085,6 @@ async function startServer() {
   // ==========================================
   // 17. GIGS MANAGEMENT WITH RELATIONAL JOINS (ZERO N+1!)
   // ==========================================
-  const DEFAULT_SEED_GIGS = [
-    {
-      id: 'seed_gig_plumber',
-      seller_id: 'a1111111-1111-4111-8111-111111111101',
-      gig_type: 'local',
-      title_en: 'Emergency Plumbing & Pipe Fitting',
-      title_fr: "Dépannage Plomberie & Tuyauterie d'Urgence",
-      category_en: 'Home Repair & Maintenance',
-      category_fr: 'Réparation & Entretien Domicile',
-      description_en: 'Rapid diagnostic and repair for all household water leaks, blocked drains, and water heater issues in Douala.',
-      description_fr: "Diagnostic et réparation rapides pour toutes les fuites d'eau, canalisations bouchées et chauffe-eau à Douala.",
-      price: 5000,
-      service_radius: 15,
-      media_url: 'https://images.unsplash.com/photo-1581092335397-9583fe92d232?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 5000, name_en: 'Call-out & Diagnosis', name_fr: 'Déplacement & Diagnostic', deliveryDays: 1, revisions: 0 }],
-    },
-    {
-      id: 'seed_gig_electrician',
-      seller_id: 'a2222222-2222-4222-8222-222222222202',
-      gig_type: 'local',
-      title_en: 'Electrical Installation & Troubleshooting',
-      title_fr: 'Installation & Dépannage Électrique',
-      category_en: 'Home Repair & Maintenance',
-      category_fr: 'Réparation & Entretien Domicile',
-      description_en: 'Professional home and commercial electrical diagnostics, power backup setups, and wiring repairs in Yaoundé.',
-      description_fr: "Diagnostic électrique résidentiel et commercial, configuration d'onduleurs/groupes et réparations à Yaoundé.",
-      price: 7500,
-      service_radius: 20,
-      media_url: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 7500, name_en: 'Inspection & Minor Fix', name_fr: 'Inspection & Réparation Légère', deliveryDays: 1, revisions: 0 }],
-    },
-    {
-      id: 'seed_gig_ac_tech',
-      seller_id: 'a3333333-3333-4333-8333-333333333303',
-      gig_type: 'local',
-      title_en: 'Air Conditioner Cleaning & Gas Refill',
-      title_fr: 'Entretien Climatiseur & Recharge Gaz',
-      category_en: 'Home Repair & Maintenance',
-      category_fr: 'Réparation & Entretien Domicile',
-      description_en: 'Complete AC servicing: antibacterial cleaning, freon gas top-up, and cooling performance checks.',
-      description_fr: 'Service complet de climatisation : nettoyage antibactérien, recharge de gaz fréon et optimisation du refroidissement.',
-      price: 10000,
-      service_radius: 15,
-      media_url: 'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 10000, name_en: 'AC Full Service', name_fr: 'Entretien Complet Climatiseur', deliveryDays: 1, revisions: 0 }],
-    },
-    {
-      id: 'seed_gig_painter_nw',
-      seller_id: 'a4444444-4444-4444-8444-444444444404',
-      gig_type: 'local',
-      title_en: 'Professional Interior & Exterior Painting',
-      title_fr: 'Peinture Bâtiment Intérieure & Extérieure',
-      category_en: 'Painting & Finishing',
-      category_fr: 'Peinture & Finition',
-      description_en: 'High-grade wall preparation, anti-damp coatings, and precision spray and brush painting in Bamenda.',
-      description_fr: 'Préparation soignée des murs, traitements anti-humidité et peinture de finition haute qualité à Bamenda.',
-      price: 15000,
-      service_radius: 25,
-      media_url: 'https://images.unsplash.com/photo-1589939705384-5185137a7f0f?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 15000, name_en: 'Surface Prep & Paint', name_fr: 'Préparation & Peinture', deliveryDays: 2, revisions: 1 }],
-    },
-    {
-      id: 'seed_gig_carpenter_west',
-      seller_id: 'a5555555-5555-4555-8555-555555555505',
-      gig_type: 'local',
-      title_en: 'Custom Woodwork & Hardwood Furniture',
-      title_fr: 'Menuiserie Bois Massif & Meubles sur Mesure',
-      category_en: 'Carpentry & Woodwork',
-      category_fr: 'Menuiserie & Bois',
-      description_en: 'Custom teak and iroko woodwork, wardrobe construction, and roof truss repairs across West Region.',
-      description_fr: "Menuiserie en bois massif (iroko, teck), placards sur mesure et charpentes dans toute la région de l'Ouest.",
-      price: 20000,
-      service_radius: 30,
-      media_url: 'https://images.unsplash.com/photo-1544816155-12df9643f363?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 20000, name_en: 'Custom Build / Repair', name_fr: 'Fabrication / Réparation', deliveryDays: 3, revisions: 1 }],
-    },
-    {
-      id: 'seed_gig_welder_sw',
-      seller_id: 'a6666666-6666-4666-8666-666666666606',
-      gig_type: 'local',
-      title_en: 'Metal Gate Welding & Security Grills',
-      title_fr: 'Soudure Portail Métallique & Grilles Antivol',
-      category_en: 'Welding & Metalwork',
-      category_fr: 'Soudure & Métallerie',
-      description_en: 'Heavy duty steel sliding gates, window security bars, and metal railings in Buea and Limbe.',
-      description_fr: 'Portails coulissants blindés, antivols fenêtres et garde-corps en fer forgé à Buéa et Limbé.',
-      price: 25000,
-      service_radius: 20,
-      media_url: 'https://images.unsplash.com/photo-1504917599217-d4dc5ebe6122?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 25000, name_en: 'Welding & Installation', name_fr: 'Soudure & Pose', deliveryDays: 2, revisions: 1 }],
-    },
-    {
-      id: 'seed_gig_generator_north',
-      seller_id: 'a7777777-7777-4777-8777-777777777707',
-      gig_type: 'local',
-      title_en: 'Generator Overhaul & Industrial Maintenance',
-      title_fr: 'Dépannage Groupe Électrogène & Moteurs',
-      category_en: 'Generator Repair',
-      category_fr: 'Groupes Électrogènes',
-      description_en: 'Diesel generator maintenance, oil change, injector servicing, and automatic transfer switch (ATS) setups in Garoua.',
-      description_fr: 'Entretien complet de groupes diesel, révision injecteurs et inverseurs de source automatiques à Garoua.',
-      price: 30000,
-      service_radius: 40,
-      media_url: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 30000, name_en: 'Diagnostic & Full Overhaul', name_fr: 'Diagnostic & Révision', deliveryDays: 2, revisions: 1 }],
-    },
-    {
-      id: 'seed_gig_solar_fn',
-      seller_id: 'a8888888-8888-4888-8888-888888888808',
-      gig_type: 'local',
-      title_en: 'Solar System Installation & Battery Backup',
-      title_fr: 'Installation Solaire & Onduleurs Hybrides',
-      category_en: 'Solar Panels & Inverters',
-      category_fr: 'Panneaux Solaires & Onduleurs',
-      description_en: 'High-yield photovoltaic setups tailored for hot Sahelian climate, solar boreholes, and lithium storage in Maroua.',
-      description_fr: 'Installations solaires adaptées au climat sahélien, pompage solaire et stockage lithium à Maroua.',
-      price: 35000,
-      service_radius: 50,
-      media_url: 'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 35000, name_en: 'Solar Setup & Wiring', name_fr: 'Installation Solaire', deliveryDays: 3, revisions: 1 }],
-    },
-    {
-      id: 'seed_gig_plumber_south',
-      seller_id: 'a9999999-9999-4999-8999-999999999909',
-      gig_type: 'local',
-      title_en: 'Sanitary Plumbing & Water Pump Setup',
-      title_fr: "Plomberie Sanitaire & Surpresseur d'Eau",
-      category_en: 'Home Repair & Maintenance',
-      category_fr: 'Réparation & Entretien Domicile',
-      description_en: 'Booster pump installations, domestic water towers, and emergency pipe repair in Kribi and Ebolowa.',
-      description_fr: "Installation de surpresseurs, châteaux d'eau domestiques et tuyauterie sous pression à Kribi et Ebolowa.",
-      price: 12000,
-      service_radius: 25,
-      media_url: 'https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 12000, name_en: 'Pump Install & Pipe Fix', name_fr: 'Installation Pompe & Tuyauterie', deliveryDays: 1, revisions: 1 }],
-    },
-    {
-      id: 'seed_gig_electrician_east',
-      seller_id: 'b1010101-1010-4010-8010-101010101010',
-      gig_type: 'local',
-      title_en: 'Industrial & Domestic Electrical Wiring',
-      title_fr: 'Câblage Électrique Bâtiment & Industriel',
-      category_en: 'Home Repair & Maintenance',
-      category_fr: 'Réparation & Entretien Domicile',
-      description_en: 'Master electrician in Bertoua. Complete building electrical conduits, transformer installations, and safety certifications.',
-      description_fr: 'Électricien qualifié à Bertoua. Schémas unifilaires, mise aux normes et raccordements haute sécurité.',
-      price: 8000,
-      service_radius: 35,
-      media_url: 'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?w=800&fm=webp&auto=format&fit=crop&q=78',
-      media_type: 'image',
-      packages: [{ tier: 'basic', price: 8000, name_en: 'Wiring Inspection & Fix', name_fr: 'Inspection & Câblage', deliveryDays: 1, revisions: 0 }],
-    },
-  ];
-
   async function fetchJoinedGigs() {
     const deletedGigs = getDeletedGigs();
     const deletedUsers = getDeletedUsers();
@@ -3090,7 +3102,7 @@ async function startServer() {
       if (error) console.warn('Supabase joined gigs warning:', error.message);
 
       for (const g of data || []) {
-        if (!g || !g.id || deletedGigs.has(String(g.id))) continue;
+        if (!g || !g.id || deletedGigs.has(String(g.id)) || isDemoGig(g)) continue;
         if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
         const localSeller = profilesMap.get(String(g.seller_id));
         const joinedSeller = g.seller || localSeller;
@@ -3102,7 +3114,7 @@ async function startServer() {
     }
 
     for (const [id, g] of Object.entries(storedGigs)) {
-      if (!g || !id || deletedGigs.has(String(id))) continue;
+      if (!g || !id || deletedGigs.has(String(id)) || isDemoGig({ id, seller_id: g.seller_id })) continue;
       if (g.seller_id && deletedUsers.has(String(g.seller_id))) continue;
       const existing = gigsMap.get(id);
       const sellerRow = existing?.seller || profilesMap.get(String(g.seller_id));
@@ -3111,17 +3123,6 @@ async function startServer() {
         ...g,
         seller: sellerRow ? projectSellerSummary(sellerRow) : existing?.seller,
       });
-    }
-
-    if (gigsMap.size === 0) {
-      for (const g of DEFAULT_SEED_GIGS) {
-        if (!deletedGigs.has(g.id)) {
-          gigsMap.set(g.id, {
-            ...g,
-            seller: projectSellerSummary(profilesMap.get(g.seller_id)),
-          });
-        }
-      }
     }
 
     return Array.from(gigsMap.values());
@@ -3159,6 +3160,7 @@ async function startServer() {
             String(g.title_en || '').toLowerCase().includes(searchQ) ||
             String(g.title_fr || '').toLowerCase().includes(searchQ) ||
             String(g.description_en || '').toLowerCase().includes(searchQ) ||
+            String(g.description_fr || '').toLowerCase().includes(searchQ) ||
             String(g.seller?.username || '').toLowerCase().includes(searchQ)
         );
       }
@@ -3169,13 +3171,7 @@ async function startServer() {
       }
       res.json({ gigs: filtered, pagination: paginateArray(filtered, 1, Math.max(1, filtered.length)).pagination });
     } catch {
-      const profilesMap = getAllProfilesMap();
-      const deletedGigs = getDeletedGigs();
-      const safeFallback = DEFAULT_SEED_GIGS.filter((g) => !deletedGigs.has(g.id)).map((g) => ({
-        ...g,
-        seller: projectSellerSummary(profilesMap.get(g.seller_id)),
-      }));
-      res.json({ gigs: safeFallback, pagination: paginateArray(safeFallback, 1, Math.max(1, safeFallback.length)).pagination });
+      res.json({ gigs: [], pagination: paginateArray([], 1, 24).pagination });
     }
   });
 
@@ -3286,6 +3282,41 @@ async function startServer() {
         payload.created_at = (gig && gig.createdAt) || new Date().toISOString();
       }
 
+      const sourceLocale = req.body?.sourceLocale === 'fr' ? 'fr' : 'en';
+      const shouldTranslate =
+        Boolean(req.body?.autoTranslate) || needsBilingualTranslation(payload);
+
+      if (shouldTranslate && process.env.GEMINI_API_KEY) {
+        try {
+          const translatedMap = await translateGigsWithGemini([
+            {
+              id: targetId,
+              title_en: payload.title_en,
+              title_fr: payload.title_fr,
+              description_en: payload.description_en,
+              description_fr: payload.description_fr,
+              category_en: payload.category_en,
+              category_fr: payload.category_fr,
+              sourceLocale,
+            },
+          ]);
+          const translated = translatedMap.get(targetId);
+          if (translated) {
+            payload.title_en = translated.title_en;
+            payload.title_fr = translated.title_fr;
+            payload.description_en = translated.description_en;
+            payload.description_fr = translated.description_fr;
+            if (translated.category_en) payload.category_en = translated.category_en;
+            if (translated.category_fr) payload.category_fr = translated.category_fr;
+          }
+        } catch (trErr) {
+          console.warn(
+            'Auto-translation during gig save deferred:',
+            trErr instanceof Error ? trErr.message : 'Translation error'
+          );
+        }
+      }
+
       const saved = saveStoredGig(targetId, payload);
       if (supabaseServer) {
         try {
@@ -3314,10 +3345,6 @@ async function startServer() {
       if (!ownerId && supabaseServer) {
         const { data } = await supabaseServer.from('gigs').select('seller_id').eq('id', gigId).maybeSingle();
         ownerId = data?.seller_id;
-      }
-      if (!ownerId) {
-        const seed = DEFAULT_SEED_GIGS.find((g) => g.id === gigId);
-        ownerId = seed?.seller_id;
       }
 
       if (ownerId && ownerId !== req.uid && !req.isAdmin) {
@@ -3438,7 +3465,7 @@ async function startServer() {
       }
 
       const storedGigs = getStoredGigs();
-      let gig = storedGigs[gigId] || DEFAULT_SEED_GIGS.find((g) => g.id === gigId);
+      let gig = storedGigs[gigId];
       if (!gig && supabaseServer) {
         await ensureServiceAuth();
         const { data } = await supabaseServer.from('gigs').select('id, seller_id, price, packages').eq('id', gigId).maybeSingle();
@@ -4109,7 +4136,7 @@ async function startServer() {
         return;
       }
 
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = createServerGeminiClient(apiKey);
       const formattedHistory = (history || [])
         .filter((msg: any) => msg && isNonEmptyString(msg.text, 2000))
         .slice(-40)
@@ -4167,7 +4194,7 @@ async function startServer() {
         res.status(500).json({ error: 'AI capabilities unavailable.' });
         return;
       }
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = createServerGeminiClient(apiKey);
 
       const response = await ai.models.generateContent({
         model: 'gemini-3.1-pro-preview',
@@ -4188,6 +4215,113 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
       res.json({ text: response.text });
     } catch {
       res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  app.post('/api/gigs/translate', diagnoseLimiter, async (req, res) => {
+    try {
+      const { items } = req.body || {};
+      if (!Array.isArray(items) || items.length === 0) {
+        return res.status(400).json({ error: 'Translation items array is required.' });
+      }
+
+      const sanitizedItems = items
+        .slice(0, 20)
+        .filter((it: any) => it && isNonEmptyString(it.id, 128))
+        .map((it: any) => ({
+          id: sanitizeString(String(it.id), 128),
+          title_en: sanitizeString(String(it.title_en || ''), 150),
+          title_fr: sanitizeString(String(it.title_fr || ''), 150),
+          description_en: sanitizeString(String(it.description_en || ''), 2000),
+          description_fr: sanitizeString(String(it.description_fr || ''), 2000),
+          category_en: sanitizeString(String(it.category_en || ''), 60),
+          category_fr: sanitizeString(String(it.category_fr || ''), 60),
+          sourceLocale: it.sourceLocale === 'fr' ? ('fr' as const) : ('en' as const),
+        }));
+
+      if (sanitizedItems.length === 0) {
+        return res.json({ translations: [] });
+      }
+
+      const translatedMap = await translateGigsWithGemini(sanitizedItems);
+      const translations = Array.from(translatedMap.values());
+
+      // Persist bilingual fields onto existing uploaded gigs so subsequent loads need zero re-translation
+      if (translations.length > 0) {
+        const storedGigs = getStoredGigs();
+        let persistedAny = false;
+
+        for (const tr of translations) {
+          const existing = storedGigs[tr.id];
+          if (existing && needsBilingualTranslation(existing)) {
+            const updatedPayload = {
+              ...existing,
+              title_en: tr.title_en,
+              title_fr: tr.title_fr,
+              description_en: tr.description_en,
+              description_fr: tr.description_fr,
+              category_en: tr.category_en || existing.category_en,
+              category_fr: tr.category_fr || existing.category_fr,
+              updated_at: new Date().toISOString(),
+            };
+            saveStoredGig(tr.id, updatedPayload);
+            persistedAny = true;
+            if (supabaseServer) {
+              try {
+                await ensureServiceAuth();
+                await supabaseServer
+                  .from('gigs')
+                  .update({
+                    title_en: updatedPayload.title_en,
+                    title_fr: updatedPayload.title_fr,
+                    description_en: updatedPayload.description_en,
+                    description_fr: updatedPayload.description_fr,
+                    category_en: updatedPayload.category_en,
+                    category_fr: updatedPayload.category_fr,
+                    updated_at: updatedPayload.updated_at,
+                  })
+                  .eq('id', tr.id);
+              } catch {}
+            }
+          } else if (supabaseServer) {
+            try {
+              await ensureServiceAuth();
+              const { data: dbGig } = await supabaseServer
+                .from('gigs')
+                .select('id, title_en, title_fr, description_en, description_fr')
+                .eq('id', tr.id)
+                .maybeSingle();
+              if (dbGig && needsBilingualTranslation(dbGig)) {
+                await supabaseServer
+                  .from('gigs')
+                  .update({
+                    title_en: tr.title_en,
+                    title_fr: tr.title_fr,
+                    description_en: tr.description_en,
+                    description_fr: tr.description_fr,
+                    category_en: tr.category_en,
+                    category_fr: tr.category_fr,
+                    updated_at: new Date().toISOString(),
+                  })
+                  .eq('id', tr.id);
+                persistedAny = true;
+              }
+            } catch {}
+          }
+        }
+
+        if (persistedAny) {
+          await cacheStore.invalidatePrefix('gigs:');
+        }
+      }
+
+      return res.json({ translations });
+    } catch (err) {
+      if (err instanceof TranslationConfigError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      console.error('Gig translation error:', err instanceof Error ? err.message : 'Translation error');
+      return res.status(500).json({ error: 'Failed to translate gig content.' });
     }
   });
 
@@ -4273,7 +4407,7 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
     try {
       if (reqPath === '/' || reqPath.startsWith('/marketplace')) {
         const cached = await cacheStore.get<any[]>('gigs:all:v1');
-        const list = cached.value || DEFAULT_SEED_GIGS.slice(0, 6);
+        const list = cached.value || [];
         return {
           totalGigs: list.length,
           gigs: list.slice(0, 6).map((g: any) => ({
@@ -4340,6 +4474,8 @@ Return ONLY a JSON array of up to 3 objects, no markdown formatting:
       res.status(500).json({ error: 'An unexpected internal error occurred. Please try again later.' });
     }
   });
+
+  void syncLocalProfilesToSupabase();
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Repara Server pid=${process.pid}] Running on http://localhost:${PORT}`);

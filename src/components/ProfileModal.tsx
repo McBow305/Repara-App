@@ -435,7 +435,7 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
                   required
                   value={formData.name}
                   onChange={e => setFormData({ ...formData, name: e.target.value })}
-                  placeholder={isBusiness ? "e.g. Douala Pro Services" : "e.g. Junior Mbarga"}
+                  placeholder={isBusiness ? "e.g. Douala Pro Services" : (locale === 'en' ? "e.g. Full Name" : "ex. Nom Complet")}
                   className="w-full bg-white border border-coffee/20 rounded-xl px-3.5 py-2.5 text-coffee focus:outline-none focus:border-coffee focus:ring-1 focus:ring-coffee transition-all font-medium text-sm shadow-sm"
                 />
               </div>

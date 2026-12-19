@@ -620,6 +620,7 @@ export const backend = {
         hqLocation: data.hqLocation || '',
         registrationNumber: data.registrationNumber || '',
         documentUrl: data.documentUrl || '',
+        idImages: data.idImages || { front: '', back: '' },
         websiteUrl: data.websiteUrl || '',
         password: data.password,
         preferredLanguage: data.preferredLanguage || 'en',
@@ -736,7 +737,8 @@ export const backend = {
 
   createGig: async (
     gig: Omit<ServiceGig, 'id' | 'createdAt' | 'reviews'>,
-    spamMeta?: SpamMeta
+    spamMeta?: SpamMeta,
+    options?: { sourceLocale?: Language; autoTranslate?: boolean }
   ): Promise<ServiceGig> => {
     const gigId = `g_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const newGig: ServiceGig = {
@@ -748,19 +750,25 @@ export const backend = {
 
     const res = await apiFetch('/api/gigs/save', {
       method: 'POST',
-      body: JSON.stringify({ gig: newGig, _spam: spamMeta }),
+      body: JSON.stringify({
+        gig: newGig,
+        _spam: spamMeta,
+        sourceLocale: options?.sourceLocale,
+        autoTranslate: options?.autoTranslate ?? true,
+      }),
     });
     const json = await res.json();
     if (!res.ok) {
       throw new Error(json.error || 'Failed to save gig.');
     }
 
+    const savedGig = json.gig ? mapRowToGig(json.gig) : newGig;
     invalidateClientCache('gigs:');
     invalidateClientCache('admin:');
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('repara_gigs_updated', { detail: { gig: newGig } }));
+      window.dispatchEvent(new CustomEvent('repara_gigs_updated', { detail: { gig: savedGig } }));
     }
-    return json.gig ? mapRowToGig(json.gig) : newGig;
+    return savedGig;
   },
 
   deleteGig: async (gigId: string): Promise<void> => {
@@ -812,21 +820,82 @@ export const backend = {
   updateGig: async (
     gigId: string,
     updates: Partial<Omit<ServiceGig, 'id' | 'createdAt' | 'reviews'>>,
-    spamMeta?: SpamMeta
-  ): Promise<void> => {
+    spamMeta?: SpamMeta,
+    options?: { sourceLocale?: Language; autoTranslate?: boolean }
+  ): Promise<ServiceGig | null> => {
     const res = await apiFetch('/api/gigs/save', {
       method: 'POST',
-      body: JSON.stringify({ gigId, updates, _spam: spamMeta }),
+      body: JSON.stringify({
+        gigId,
+        updates,
+        _spam: spamMeta,
+        sourceLocale: options?.sourceLocale,
+        autoTranslate: options?.autoTranslate ?? true,
+      }),
     });
+    const json = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Failed to update gig.');
+      throw new Error(json.error || 'Failed to update gig.');
     }
+    const updatedGig = json.gig ? mapRowToGig(json.gig) : null;
     invalidateClientCache('gigs:');
     invalidateClientCache('admin:');
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('repara_gigs_updated', { detail: { gigId, updates } }));
+      window.dispatchEvent(new CustomEvent('repara_gigs_updated', { detail: { gigId, updates: updatedGig || updates } }));
     }
+    return updatedGig;
+  },
+
+  translateGigs: async (
+    gigs: ServiceGig[],
+    targetLocale: Language
+  ): Promise<Record<string, Partial<ServiceGig>>> => {
+    const items = gigs.slice(0, 20).map((g) => ({
+      id: g.id,
+      title_en: g.title_en,
+      title_fr: g.title_fr,
+      description_en: g.description_en,
+      description_fr: g.description_fr,
+      category_en: g.category_en,
+      category_fr: g.category_fr,
+      sourceLocale: targetLocale === 'fr' ? 'en' : 'fr',
+    }));
+    if (items.length === 0) return {};
+
+    const cacheKey = `gigs:translate:${targetLocale}:${items
+      .map((i) => `${i.id}:${i.title_en}:${i.title_fr}:${i.description_en.slice(0, 40)}`)
+      .join('|')}`;
+
+    return deduplicatedGet(
+      cacheKey,
+      async () => {
+        const res = await apiFetch('/api/gigs/translate', {
+          method: 'POST',
+          body: JSON.stringify({ items, targetLocale }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(json.error || 'Failed to translate gigs.');
+        }
+        const map: Record<string, Partial<ServiceGig>> = {};
+        if (Array.isArray(json.translations)) {
+          for (const tr of json.translations) {
+            if (!tr || !tr.id) continue;
+            map[String(tr.id)] = {
+              title_en: tr.title_en,
+              title_fr: tr.title_fr,
+              description_en: tr.description_en,
+              description_fr: tr.description_fr,
+              category_en: tr.category_en,
+              category_fr: tr.category_fr,
+            };
+          }
+        }
+        invalidateClientCache('gigs:');
+        return map;
+      },
+      60_000
+    );
   },
 
   createOrder: async (

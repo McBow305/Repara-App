@@ -3,16 +3,29 @@ import { ServiceGig, Language } from './types';
 // Category translations
 export const CATEGORY_TRANSLATIONS: Record<string, { en: string; fr: string }> = {
   plumbing: { en: 'Plumbing & Pipes', fr: 'Plomberie & Tuyauterie' },
+  plumber: { en: 'Plumbing & Pipes', fr: 'Plomberie & Tuyauterie' },
   electrical: { en: 'Electrical & Wiring', fr: 'Électricité & Câblage' },
+  electrician: { en: 'Electrical & Wiring', fr: 'Électricité & Câblage' },
   ac: { en: 'AC & Refrigeration', fr: 'Climatisation & Froid' },
   carpentry: { en: 'Carpentry & Woodwork', fr: 'Menuiserie & Bois' },
+  carpenter: { en: 'Carpentry & Woodwork', fr: 'Menuiserie & Bois' },
   masonry: { en: 'Masonry & Concrete', fr: 'Maçonnerie & Gros Œuvre' },
+  mason: { en: 'Masonry & Concrete', fr: 'Maçonnerie & Gros Œuvre' },
   cleaning: { en: 'Cleaning & Janitorial', fr: 'Nettoyage & Entretien' },
+  cleaner: { en: 'Cleaning & Janitorial', fr: 'Nettoyage & Entretien' },
   painting: { en: 'Painting & Finishing', fr: 'Peinture & Finition' },
+  painter: { en: 'Painting & Finishing', fr: 'Peinture & Finition' },
   tiling: { en: 'Tiling & Flooring', fr: 'Carrelage & Revêtement' },
+  tiler: { en: 'Tiling & Flooring', fr: 'Carrelage & Revêtement' },
   welding: { en: 'Welding & Metalwork', fr: 'Soudure & Métallerie' },
+  welder: { en: 'Welding & Metalwork', fr: 'Soudure & Métallerie' },
   generator: { en: 'Generator Repair', fr: 'Groupes Électrogènes' },
   solar: { en: 'Solar Panels & Inverters', fr: 'Panneaux Solaires & Onduleurs' },
+  mechanic: { en: 'Mechanic (Auto/Bike)', fr: 'Mécanicien (Auto/Moto)' },
+  tailor: { en: 'Tailor & Fashion', fr: 'Tailleur & Couture' },
+  helper: { en: 'General Helper & Handyman', fr: 'Aide Générale & Bricolage' },
+  handyman: { en: 'General Helper & Handyman', fr: 'Aide Générale & Bricolage' },
+  hairdresser: { en: 'Hairdresser & Beauty', fr: 'Coiffeur & Beauté' },
   general: { en: 'General Repair', fr: 'Dépannage Général' },
   other: { en: 'Specialist Repair', fr: 'Réparation Spécialisée' },
 };
@@ -147,6 +160,30 @@ export interface LocalizedGigFields {
   category: string;
 }
 
+function normComparable(val?: string): string {
+  return (val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function needsServerTranslation(gig: ServiceGig, targetLocale: Language): boolean {
+  if (!gig || !gig.id) return false;
+  const tEn = normComparable(gig.title_en);
+  const tFr = normComparable(gig.title_fr);
+  const dEn = normComparable(gig.description_en);
+  const dFr = normComparable(gig.description_fr);
+
+  const hasTitle = Boolean(tEn || tFr);
+  const hasDesc = Boolean(dEn || dFr);
+
+  if (targetLocale === 'fr') {
+    if (hasTitle && (!tFr || (tEn && tEn === tFr))) return true;
+    if (hasDesc && (!dFr || (dEn && dEn === dFr))) return true;
+  } else {
+    if (hasTitle && (!tEn || (tFr && tEn === tFr))) return true;
+    if (hasDesc && (!dEn || (dFr && dEn === dFr))) return true;
+  }
+  return false;
+}
+
 export function getLocalizedGig(gig: ServiceGig, locale: Language): LocalizedGigFields {
   if (!gig) {
     return { title: '', description: '', category: '' };
@@ -156,7 +193,7 @@ export function getLocalizedGig(gig: ServiceGig, locale: Language): LocalizedGig
   let description = locale === 'en' ? gig.description_en : gig.description_fr;
   let category = locale === 'en' ? (gig.category_en || gig.category_fr) : (gig.category_fr || gig.category_en);
 
-  // If gig was only written in one language or fields are identical across languages
+  // Fallback phrase substitution while async Gemini translation settles
   if (locale === 'fr') {
     if (!title || (gig.title_en && title === gig.title_en)) {
       title = translateTextToLocale(gig.title_en, 'fr');

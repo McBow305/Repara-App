@@ -4,7 +4,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { backend } from '../services/backend';
 import { ServiceGig } from '../services/types';
-import { translateTextToLocale, translateCategory, CATEGORY_TRANSLATIONS } from '../services/gigTranslator';
+import { translateTextToLocale, translateCategory, getLocalizedGig } from '../services/gigTranslator';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 
@@ -42,14 +42,15 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
 
   useEffect(() => {
     if (existingGig) {
-      setTitle(locale === 'en' ? existingGig.title_en : (existingGig.title_fr || existingGig.title_en));
+      const localized = getLocalizedGig(existingGig, locale);
+      setTitle(localized.title);
       setCategory(existingGig.category_en || existingGig.category_fr || '');
       setPrice(
         existingGig.price !== undefined && existingGig.price !== null
           ? existingGig.price.toString()
           : ''
       );
-      setDescription(locale === 'en' ? existingGig.description_en : (existingGig.description_fr || existingGig.description_en));
+      setDescription(localized.description);
       if (existingGig.mediaUrl) {
         setCoverImage({ 
           url: existingGig.mediaUrl, 
@@ -95,9 +96,15 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
       };
 
       if (existingGig) {
-        await backend.updateGig(existingGig.id, gigData, spamCheck.spamMeta);
+        await backend.updateGig(existingGig.id, gigData, spamCheck.spamMeta, {
+          sourceLocale: locale,
+          autoTranslate: true,
+        });
       } else {
-        await backend.createGig(gigData, spamCheck.spamMeta);
+        await backend.createGig(gigData, spamCheck.spamMeta, {
+          sourceLocale: locale,
+          autoTranslate: true,
+        });
       }
 
       setSuccessToast(

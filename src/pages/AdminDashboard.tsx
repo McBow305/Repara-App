@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { useNavigate } from 'react-router-dom';
 import { User, ServiceGig } from '../services/types';
 import { backend } from '../services/backend';
@@ -10,6 +11,7 @@ import { safeMediaSrc } from '../utils/urlSafety';
 import { OptimizedImage } from '../components/OptimizedImage';
 import { AdminTableSkeleton } from '../components/Skeletons';
 import { useDebouncedValue } from '../utils/usePerformance';
+import { getLocalizedGig, needsServerTranslation } from '../services/gigTranslator';
 
 function csvSafeCell(value: unknown): string {
   const str = String(value ?? '').replace(/"/g, '""');
@@ -26,6 +28,7 @@ export const AdminDashboard = () => {
   });
 
   const { user, logout } = useAuth();
+  const { locale, setLocale } = useLanguage();
   const navigate = useNavigate();
   const [users, setUsers] = useState<User[]>([]);
   const [gigs, setGigs] = useState<ServiceGig[]>([]);
@@ -135,6 +138,41 @@ export const AdminDashboard = () => {
     return map;
   }, [users]);
 
+  const translatedAttemptedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (gigs.length === 0) return;
+    const pending = gigs.filter((g) => {
+      if (!needsServerTranslation(g, locale)) return false;
+      const attemptKey = `${g.id}:${locale}:${g.title_en}:${g.title_fr}`;
+      return !translatedAttemptedRef.current.has(attemptKey);
+    });
+    if (pending.length === 0) return;
+
+    const batch = pending.slice(0, 20);
+    for (const g of batch) {
+      translatedAttemptedRef.current.add(`${g.id}:${locale}:${g.title_en}:${g.title_fr}`);
+    }
+
+    let cancelled = false;
+    backend
+      .translateGigs(batch, locale)
+      .then((translations) => {
+        if (cancelled || Object.keys(translations).length === 0) return;
+        setGigs((prev) =>
+          prev.map((g) => {
+            const tr = translations[g.id];
+            return tr ? { ...g, ...tr } : g;
+          })
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [gigs, locale]);
+
   if (!user || user.role !== 'admin') return null;
   if (loading) return <AdminTableSkeleton />;
 
@@ -173,10 +211,11 @@ export const AdminDashboard = () => {
     if (!debouncedSearchQuery) return true;
     const q = debouncedSearchQuery.toLowerCase();
     const title = (g.title_en + ' ' + g.title_fr).toLowerCase();
+    const desc = (g.description_en + ' ' + g.description_fr).toLowerCase();
     const cat = (g.category_en + ' ' + g.category_fr).toLowerCase();
     const seller = usersById.get(g.sellerId) || g.seller;
     const sellerName = (seller?.username || seller?.companyName || '').toLowerCase();
-    return title.includes(q) || cat.includes(q) || sellerName.includes(q);
+    return title.includes(q) || desc.includes(q) || cat.includes(q) || sellerName.includes(q);
   });
 
   const pendingIndividualCount = users.filter(u => u.role === 'individual' && u.verificationLabel === 'pending').length;
@@ -358,6 +397,14 @@ export const AdminDashboard = () => {
              </div>
           </div>
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setLocale(locale === 'en' ? 'fr' : 'en')}
+              className="px-2.5 sm:px-3 py-1.5 sm:py-2 border border-cream/20 rounded-lg hover:bg-white/5 transition-colors text-xs font-bold text-gold"
+              aria-label="Toggle language"
+            >
+              {locale.toUpperCase()}
+            </button>
             {(mainTab === 'individual' || mainTab === 'business') && (
               <button 
                 onClick={handleDownloadCSV}
@@ -675,22 +722,23 @@ export const AdminDashboard = () => {
                   <tbody>
                     {filteredGigs.map(g => {
                       const seller = usersById.get(g.sellerId) || g.seller;
+                      const localizedGig = getLocalizedGig(g, locale);
                       return (
                         <tr key={g.id} className="border-b border-cream/5 hover:bg-white/5 transition-colors">
                           <td className="py-4 pl-4 flex items-center gap-3">
                             <div className="w-14 h-10 rounded-lg overflow-hidden bg-black/40 border border-cream/10 shrink-0">
                               {g.mediaType === 'video' ? (
                                 <div className="relative w-full h-full bg-coffee flex items-center justify-center">
-                                  <OptimizedImage src={g.mediaUrl} fallbackName={g.title_en} alt={g.title_en} className="w-full h-full object-cover" width={56} height={40} />
+                                  <OptimizedImage src={g.mediaUrl} fallbackName={localizedGig.title} alt={localizedGig.title} className="w-full h-full object-cover" width={56} height={40} />
                                   <span className="absolute bottom-0.5 right-0.5 bg-black/70 text-[9px] text-white px-1 rounded">VID</span>
                                 </div>
                               ) : (
-                                <OptimizedImage src={g.mediaUrl} fallbackName={g.title_en} alt={g.title_en} className="w-full h-full object-cover" width={56} height={40} />
+                                <OptimizedImage src={g.mediaUrl} fallbackName={localizedGig.title} alt={localizedGig.title} className="w-full h-full object-cover" width={56} height={40} />
                               )}
                             </div>
                             <div>
-                              <p className="font-bold text-sm text-cream line-clamp-1">{g.title_en}</p>
-                              <p className="text-xs text-cream/50 line-clamp-1">{g.description_en || g.description_fr}</p>
+                              <p className="font-bold text-sm text-cream line-clamp-1">{localizedGig.title}</p>
+                              <p className="text-xs text-cream/50 line-clamp-1">{localizedGig.description}</p>
                             </div>
                           </td>
                           <td className="py-4 text-sm text-cream/80">
@@ -711,7 +759,7 @@ export const AdminDashboard = () => {
                           </td>
                           <td className="py-4">
                             <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-white/10 text-cream/80 border border-cream/10">
-                              {g.category_en}
+                              {localizedGig.category}
                             </span>
                           </td>
                           <td className="py-4 font-bold text-sm text-gold">
@@ -724,7 +772,7 @@ export const AdminDashboard = () => {
                             <button 
                               onClick={() => setDeleteGigTarget(g)}
                               className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-sm"
-                              aria-label={`Delete gig ${g.title_en}`}
+                              aria-label={`Delete gig ${localizedGig.title}`}
                             >
                               <Trash2 size={14} /> Delete Gig
                             </button>
@@ -1043,13 +1091,15 @@ export const AdminDashboard = () => {
                 <p className="text-xs text-cream/40 italic">This user has not created any service gigs yet.</p>
               ) : (
                 <div className="space-y-3">
-                  {gigs.filter(g => g.sellerId === inspectUser.id).map(g => (
+                  {gigs.filter(g => g.sellerId === inspectUser.id).map(g => {
+                    const localizedGig = getLocalizedGig(g, locale);
+                    return (
                     <div key={g.id} className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-cream/10">
                       <div className="flex items-center gap-3">
-                        <OptimizedImage src={g.mediaUrl} fallbackName={g.title_en} alt={g.title_en} className="w-12 h-10 object-cover rounded-lg shrink-0" width={48} height={40} />
+                        <OptimizedImage src={g.mediaUrl} fallbackName={localizedGig.title} alt={localizedGig.title} className="w-12 h-10 object-cover rounded-lg shrink-0" width={48} height={40} />
                         <div>
-                          <p className="font-bold text-sm text-cream line-clamp-1">{g.title_en}</p>
-                          <p className="text-xs text-gold font-semibold">{g.price.toLocaleString()} FCFA • {g.category_en}</p>
+                          <p className="font-bold text-sm text-cream line-clamp-1">{localizedGig.title}</p>
+                          <p className="text-xs text-gold font-semibold">{g.price.toLocaleString()} FCFA • {localizedGig.category}</p>
                         </div>
                       </div>
                       <button 
@@ -1059,7 +1109,7 @@ export const AdminDashboard = () => {
                         <Trash2 size={13} /> Delete Gig
                       </button>
                     </div>
-                  ))}
+                  );})}
                 </div>
               )}
             </div>
@@ -1124,7 +1174,7 @@ export const AdminDashboard = () => {
               <Trash2 className="text-red-500" /> Delete Service Gig
             </h2>
             <p className="text-white/70 text-sm mb-4">
-              Are you sure you want to permanently delete this gig: <b className="text-cream">"{deleteGigTarget.title_en}"</b>?
+              Are you sure you want to permanently delete this gig: <b className="text-cream">"{getLocalizedGig(deleteGigTarget, locale).title}"</b>?
             </p>
             <p className="text-xs text-white/50 mb-6">
               This will remove the listing from the marketplace immediately.

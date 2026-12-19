@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback, Suspense, lazy } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { backend } from '../services/backend';
@@ -9,6 +9,7 @@ import { motion } from 'motion/react';
 import { usePageVisible } from '../utils/usePerformance';
 import { OptimizedImage } from '../components/OptimizedImage';
 import { DashboardSkeleton } from '../components/Skeletons';
+import { getLocalizedGig, needsServerTranslation, translateTextToLocale } from '../services/gigTranslator';
 
 const CreateGigModal = lazy(() =>
   import('../components/CreateGigModal').then((m) => ({ default: m.CreateGigModal }))
@@ -100,13 +101,49 @@ export const SellerDashboard = () => {
   };
 
   const gigsById = useMemo(() => new Map(gigs.map(g => [g.id, g])), [gigs]);
+  const translatedAttemptedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (gigs.length === 0) return;
+    const pending = gigs.filter((g) => {
+      if (!needsServerTranslation(g, locale)) return false;
+      const attemptKey = `${g.id}:${locale}:${g.title_en}:${g.title_fr}:${g.description_en.slice(0, 40)}:${g.description_fr.slice(0, 40)}`;
+      return !translatedAttemptedRef.current.has(attemptKey);
+    });
+    if (pending.length === 0) return;
+
+    const batch = pending.slice(0, 20);
+    for (const g of batch) {
+      translatedAttemptedRef.current.add(
+        `${g.id}:${locale}:${g.title_en}:${g.title_fr}:${g.description_en.slice(0, 40)}:${g.description_fr.slice(0, 40)}`
+      );
+    }
+
+    let cancelled = false;
+    backend
+      .translateGigs(batch, locale)
+      .then((translations) => {
+        if (cancelled || Object.keys(translations).length === 0) return;
+        setGigs((prev) =>
+          prev.map((g) => {
+            const tr = translations[g.id];
+            return tr ? { ...g, ...tr } : g;
+          })
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [gigs, locale]);
 
   const [copyToast, setCopyToast] = useState(false);
   const [deleteConfirmGigId, setDeleteConfirmGigId] = useState<string | null>(null);
 
   const handleShareGig = async (gig: ServiceGig) => {
     const url = `${window.location.origin}/share/gig/${gig.id}`;
-    const title = locale === 'en' ? gig.title_en : gig.title_fr;
+    const title = getLocalizedGig(gig, locale).title;
     
     if (navigator.share) {
       try {
@@ -371,20 +408,23 @@ export const SellerDashboard = () => {
              <p className="text-coffee/60">{locale === 'en' ? 'You have no active gigs.' : 'Vous n\'avez aucun service actif.'}</p>
           </div>
         ) : (
-          gigs.map(gig => (
-            <motion.div variants={{ hidden: { opacity: 0, y: 10 }, visible: { opacity: 1, y: 0 } }} whileHover={{ y: -4, transition: { duration: 0.3 } }} key={gig.id} className="bg-white rounded-2xl overflow-hidden border border-coffee/10 shadow-sm relative group">
-              <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
-                 <button onClick={() => handleShareGig(gig)} className="p-2 bg-white rounded-full shadow-sm text-coffee hover:bg-gray-50"><Share2 size={14} /></button>
-                 <button onClick={() => { setEditingGig(gig); setCreateGigOpen(true); }} className="p-2 bg-white rounded-full shadow-sm text-coffee hover:bg-gray-50"><Edit2 size={14} /></button>
-                 <button onClick={() => handleDeleteGig(gig.id)} className="p-2 bg-red-500 rounded-full shadow-sm text-white hover:bg-red-600"><Trash2 size={14} /></button>
-              </div>
-              <OptimizedImage src={gig.mediaUrl} fallbackName={gig.title_en} alt="Gig" className="w-full h-40 object-cover transform group-hover:scale-105 transition-transform duration-500" />
-              <div className="p-4 relative bg-white">
-                <h4 className="font-medium text-coffee mb-2">{locale === 'en' ? gig.title_en : gig.title_fr}</h4>
-                <p className="font-bold text-coffee">{gig.price.toLocaleString()} FCFA</p>
-              </div>
-            </motion.div>
-          ))
+          gigs.map(gig => {
+            const localizedGig = getLocalizedGig(gig, locale);
+            return (
+              <motion.div variants={{ hidden: { opacity: 0, y: 10 }, visible: { opacity: 1, y: 0 } }} whileHover={{ y: -4, transition: { duration: 0.3 } }} key={gig.id} className="bg-white rounded-2xl overflow-hidden border border-coffee/10 shadow-sm relative group">
+                <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10">
+                   <button onClick={() => handleShareGig(gig)} className="p-2 bg-white rounded-full shadow-sm text-coffee hover:bg-gray-50"><Share2 size={14} /></button>
+                   <button onClick={() => { setEditingGig(gig); setCreateGigOpen(true); }} className="p-2 bg-white rounded-full shadow-sm text-coffee hover:bg-gray-50"><Edit2 size={14} /></button>
+                   <button onClick={() => handleDeleteGig(gig.id)} className="p-2 bg-red-500 rounded-full shadow-sm text-white hover:bg-red-600"><Trash2 size={14} /></button>
+                </div>
+                <OptimizedImage src={gig.mediaUrl} fallbackName={localizedGig.title} alt={localizedGig.title} className="w-full h-40 object-cover transform group-hover:scale-105 transition-transform duration-500" />
+                <div className="p-4 relative bg-white">
+                  <h4 className="font-medium text-coffee mb-2">{localizedGig.title}</h4>
+                  <p className="font-bold text-coffee">{gig.price.toLocaleString()} FCFA</p>
+                </div>
+              </motion.div>
+            );
+          })
         )}
       </motion.div>
 
@@ -466,7 +506,14 @@ export const SellerDashboard = () => {
              {activeOrders.map(order => {
                const gig = gigsById.get(order.gigId);
                const thumbUrl = order.gigMediaUrl || gig?.mediaUrl;
-               const displayTitle = locale === 'en' ? (order.gigTitleEn || gig?.title_en) : (order.gigTitleFr || gig?.title_fr);
+               const localizedOrderGig = gig ? getLocalizedGig(gig, locale) : null;
+               const displayTitle = localizedOrderGig
+                 ? localizedOrderGig.title
+                 : locale === 'en'
+                   ? (order.gigTitleEn || translateTextToLocale(order.gigTitleFr || '', 'en'))
+                   : (order.gigTitleFr && order.gigTitleFr !== order.gigTitleEn
+                       ? order.gigTitleFr
+                       : translateTextToLocale(order.gigTitleEn || '', 'fr'));
                return (
                  <div key={order.id} className={`p-6 flex flex-col md:flex-row items-center justify-between gap-4 group transition-colors ${selectedOrderIds.has(order.id) ? 'bg-gold/5' : 'hover:bg-cream-alt'}`}>
                    <div className="flex items-center gap-4 w-full md:w-auto">

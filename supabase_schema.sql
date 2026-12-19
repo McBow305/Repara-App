@@ -114,7 +114,7 @@ DROP TABLE IF EXISTS public.orders CASCADE;
 DROP TABLE IF EXISTS public.gigs CASCADE;
 DROP TABLE IF EXISTS public.username_index CASCADE;
 
--- Safe removal of strict FK to auth.users if it exists, so demo seeds & standalone accounts work smoothly
+-- Safe removal of strict FK to auth.users if it exists, so standalone accounts work smoothly
 DO $$ 
 BEGIN
     ALTER TABLE public.profiles DROP CONSTRAINT IF EXISTS profiles_id_fkey;
@@ -135,20 +135,7 @@ DELETE FROM public.profiles
 WHERE LOWER(TRIM(username)) = 'octopus inc'
   AND id != '2fba3f19-0fca-4018-90e9-a51fca179bfc'::uuid;
 
--- 2. Clean up any duplicate demo artisan usernames
-DELETE FROM public.profiles
-WHERE LOWER(TRIM(username)) = 'junior mbarga'
-  AND id != 'a1111111-1111-4111-8111-111111111101'::uuid;
-
-DELETE FROM public.profiles
-WHERE LOWER(TRIM(username)) = 'solange fotso'
-  AND id != 'a2222222-2222-4222-8222-222222222202'::uuid;
-
-DELETE FROM public.profiles
-WHERE LOWER(TRIM(username)) = 'yannick onana'
-  AND id != 'a3333333-3333-4333-8333-333333333303'::uuid;
-
--- 3. Universal deduplication for all other duplicate usernames (keeps newest row)
+-- 2. Universal deduplication for all other duplicate usernames (keeps newest row)
 WITH duplicate_profiles AS (
     SELECT id,
            ROW_NUMBER() OVER (
@@ -156,9 +143,6 @@ WITH duplicate_profiles AS (
                ORDER BY 
                    CASE 
                        WHEN id = '2fba3f19-0fca-4018-90e9-a51fca179bfc'::uuid THEN 0
-                       WHEN id = 'a1111111-1111-4111-8111-111111111101'::uuid THEN 0
-                       WHEN id = 'a2222222-2222-4222-8222-222222222202'::uuid THEN 0
-                       WHEN id = 'a3333333-3333-4333-8333-333333333303'::uuid THEN 0
                        ELSE 1
                    END,
                    created_at DESC NULLS LAST,
@@ -458,11 +442,41 @@ DECLARE
     raw_uname TEXT;
     clean_uname TEXT;
     candidate_uname TEXT;
+    meta_role TEXT;
+    meta_phone TEXT;
+    meta_company_name TEXT;
+    meta_company_phone TEXT;
+    meta_hq_location TEXT;
+    meta_reg_num TEXT;
+    meta_website TEXT;
+    meta_lang TEXT;
     counter INT := 0;
 BEGIN
-    raw_uname := COALESCE(NEW.raw_user_meta_data->>'username', split_part(NEW.email, '@', 1), 'User');
+    raw_uname := COALESCE(
+        NULLIF(TRIM(NEW.raw_user_meta_data->>'username'), ''),
+        NULLIF(TRIM(NEW.raw_user_meta_data->>'display_name'), ''),
+        NULLIF(TRIM(NEW.raw_user_meta_data->>'company_name'), ''),
+        split_part(COALESCE(NEW.email, ''), '@', 1),
+        'User'
+    );
     clean_uname := TRIM(raw_uname);
     candidate_uname := clean_uname;
+    meta_role := CASE
+        WHEN COALESCE(NEW.raw_user_meta_data->>'role', '') IN ('business', 'individual') THEN NEW.raw_user_meta_data->>'role'
+        ELSE 'individual'
+    END;
+    meta_phone := COALESCE(
+        NULLIF(TRIM(NEW.raw_user_meta_data->>'phone'), ''),
+        NULLIF(TRIM(NEW.phone), ''),
+        NULLIF(TRIM(NEW.raw_user_meta_data->>'company_phone'), ''),
+        ''
+    );
+    meta_company_name := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'company_name'), ''), '');
+    meta_company_phone := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'company_phone'), ''), '');
+    meta_hq_location := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'hq_location'), ''), '');
+    meta_reg_num := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'registration_number'), ''), '');
+    meta_website := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data->>'website_url'), ''), '');
+    meta_lang := CASE WHEN NEW.raw_user_meta_data->>'preferred_language' = 'fr' THEN 'fr' ELSE 'en' END;
 
     -- Avoid username unique conflict by appending a suffix if needed
     WHILE EXISTS (
@@ -479,28 +493,61 @@ BEGIN
             id,
             email,
             username,
+            phone,
             role,
             is_verified,
             verification_label,
             profile_pic,
             bio,
             skills,
-            preferred_language
+            preferred_language,
+            company_name,
+            company_phone,
+            hq_location,
+            registration_number,
+            website_url,
+            created_at,
+            updated_at
         )
         VALUES (
             NEW.id,
-            NEW.email,
+            LOWER(COALESCE(NEW.email, '')),
             candidate_uname,
-            COALESCE(NEW.raw_user_meta_data->>'role', 'individual'),
+            meta_phone,
+            meta_role,
             false,
             'not verified',
             'https://ui-avatars.com/api/?name=' || replace(candidate_uname, ' ', '+') || '&background=5C3A24&color=FAF3E7',
             '',
             '{}'::text[],
-            'en'
+            meta_lang,
+            meta_company_name,
+            meta_company_phone,
+            meta_hq_location,
+            meta_reg_num,
+            meta_website,
+            COALESCE(NEW.created_at, TIMEZONE('utc', NOW())),
+            TIMEZONE('utc', NOW())
         )
         ON CONFLICT (id) DO UPDATE SET
-            email = EXCLUDED.email;
+            email = COALESCE(NULLIF(EXCLUDED.email, ''), public.profiles.email),
+            username = COALESCE(NULLIF(public.profiles.username, ''), EXCLUDED.username),
+            phone = COALESCE(NULLIF(public.profiles.phone, ''), EXCLUDED.phone),
+            company_name = COALESCE(NULLIF(public.profiles.company_name, ''), EXCLUDED.company_name),
+            company_phone = COALESCE(NULLIF(public.profiles.company_phone, ''), EXCLUDED.company_phone),
+            hq_location = COALESCE(NULLIF(public.profiles.hq_location, ''), EXCLUDED.hq_location),
+            registration_number = COALESCE(NULLIF(public.profiles.registration_number, ''), EXCLUDED.registration_number),
+            website_url = COALESCE(NULLIF(public.profiles.website_url, ''), EXCLUDED.website_url),
+            preferred_language = COALESCE(public.profiles.preferred_language, EXCLUDED.preferred_language),
+            updated_at = TIMEZONE('utc', NOW());
+
+        IF TRIM(candidate_uname) != '' THEN
+            INSERT INTO public.username_index (id, email, uid)
+            VALUES (LOWER(candidate_uname), LOWER(COALESCE(NEW.email, '')), NEW.id::text)
+            ON CONFLICT (id) DO UPDATE SET
+                email = COALESCE(NULLIF(EXCLUDED.email, ''), public.username_index.email),
+                uid = EXCLUDED.uid;
+        END IF;
     EXCEPTION
         WHEN OTHERS THEN
             -- Never let profile insert failure abort the auth.users signup transaction!
@@ -546,440 +593,162 @@ ON CONFLICT (id) DO UPDATE SET
     email = EXCLUDED.email,
     uid = EXCLUDED.uid;
 
--- Seed Artisan 1: Junior Mbarga (Plumber - Douala)
+-- Remove any legacy demo artisan accounts, demo gigs, and related records
+DELETE FROM public.orders
+WHERE gig_id IN (
+  'seed_gig_plumber',
+  'seed_gig_electrician',
+  'seed_gig_ac_tech',
+  'seed_gig_painter_nw',
+  'seed_gig_carpenter_west',
+  'seed_gig_welder_sw',
+  'seed_gig_generator_north',
+  'seed_gig_solar_fn',
+  'seed_gig_plumber_south',
+  'seed_gig_electrician_east'
+) OR buyer_id IN (
+  'a1111111-1111-4111-8111-111111111101'::uuid,
+  'a2222222-2222-4222-8222-222222222202'::uuid,
+  'a3333333-3333-4333-8333-333333333303'::uuid,
+  'a4444444-4444-4444-8444-444444444404'::uuid,
+  'a5555555-5555-4555-8555-555555555505'::uuid,
+  'a6666666-6666-4666-8666-666666666606'::uuid,
+  'a7777777-7777-4777-8777-777777777707'::uuid,
+  'a8888888-8888-4888-8888-888888888808'::uuid,
+  'a9999999-9999-4999-8999-999999999909'::uuid,
+  'b1010101-1010-4010-8010-101010101010'::uuid
+) OR seller_id IN (
+  'a1111111-1111-4111-8111-111111111101'::uuid,
+  'a2222222-2222-4222-8222-222222222202'::uuid,
+  'a3333333-3333-4333-8333-333333333303'::uuid,
+  'a4444444-4444-4444-8444-444444444404'::uuid,
+  'a5555555-5555-4555-8555-555555555505'::uuid,
+  'a6666666-6666-4666-8666-666666666606'::uuid,
+  'a7777777-7777-4777-8777-777777777707'::uuid,
+  'a8888888-8888-4888-8888-888888888808'::uuid,
+  'a9999999-9999-4999-8999-999999999909'::uuid,
+  'b1010101-1010-4010-8010-101010101010'::uuid
+);
+
+DELETE FROM public.gigs
+WHERE id IN (
+  'seed_gig_plumber',
+  'seed_gig_electrician',
+  'seed_gig_ac_tech',
+  'seed_gig_painter_nw',
+  'seed_gig_carpenter_west',
+  'seed_gig_welder_sw',
+  'seed_gig_generator_north',
+  'seed_gig_solar_fn',
+  'seed_gig_plumber_south',
+  'seed_gig_electrician_east'
+) OR seller_id IN (
+  'a1111111-1111-4111-8111-111111111101'::uuid,
+  'a2222222-2222-4222-8222-222222222202'::uuid,
+  'a3333333-3333-4333-8333-333333333303'::uuid,
+  'a4444444-4444-4444-8444-444444444404'::uuid,
+  'a5555555-5555-4555-8555-555555555505'::uuid,
+  'a6666666-6666-4666-8666-666666666606'::uuid,
+  'a7777777-7777-4777-8777-777777777707'::uuid,
+  'a8888888-8888-4888-8888-888888888808'::uuid,
+  'a9999999-9999-4999-8999-999999999909'::uuid,
+  'b1010101-1010-4010-8010-101010101010'::uuid
+);
+
+DELETE FROM public.username_index
+WHERE LOWER(email) LIKE '%@repara.demo'
+   OR uid IN (
+  'a1111111-1111-4111-8111-111111111101',
+  'a2222222-2222-4222-8222-222222222202',
+  'a3333333-3333-4333-8333-333333333303',
+  'a4444444-4444-4444-8444-444444444404',
+  'a5555555-5555-4555-8555-555555555505',
+  'a6666666-6666-4666-8666-666666666606',
+  'a7777777-7777-4777-8777-777777777707',
+  'a8888888-8888-4888-8888-888888888808',
+  'a9999999-9999-4999-8999-999999999909',
+  'b1010101-1010-4010-8010-101010101010'
+);
+
+DELETE FROM public.profiles
+WHERE LOWER(COALESCE(email, '')) LIKE '%@repara.demo'
+   OR id IN (
+  'a1111111-1111-4111-8111-111111111101'::uuid,
+  'a2222222-2222-4222-8222-222222222202'::uuid,
+  'a3333333-3333-4333-8333-333333333303'::uuid,
+  'a4444444-4444-4444-8444-444444444404'::uuid,
+  'a5555555-5555-4555-8555-555555555505'::uuid,
+  'a6666666-6666-4666-8666-666666666606'::uuid,
+  'a7777777-7777-4777-8777-777777777707'::uuid,
+  'a8888888-8888-4888-8888-888888888808'::uuid,
+  'a9999999-9999-4999-8999-999999999909'::uuid,
+  'b1010101-1010-4010-8010-101010101010'::uuid
+);
+
+-- Backfill missing user info (username/display name, email, phone, company details) from auth.users into public.profiles
 INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a1111111-1111-4111-8111-111111111101'::uuid,
-    'Junior Mbarga',
-    'junior.mbarga@repara.demo',
-    '+237671112233',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1540569014015-19a7be504e3a?w=400&auto=format&fit=crop&q=80',
-    'Master Plumber with 8+ years experience solving leaks, pipe fittings, and water heater installs across Douala.',
-    ARRAY['Plumber', 'Pipe Fitting', 'Water Heaters', 'Leak Repair']::text[],
-    'Akwa, Douala',
-    'fr'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    skills = EXCLUDED.skills,
-    is_verified = true,
-    verification_label = 'verified';
+    id,
+    username,
+    email,
+    phone,
+    role,
+    preferred_language,
+    company_name,
+    company_phone,
+    hq_location,
+    registration_number,
+    website_url,
+    created_at,
+    updated_at
+)
+SELECT
+    u.id,
+    COALESCE(
+        NULLIF(TRIM(u.raw_user_meta_data->>'username'), ''),
+        NULLIF(TRIM(u.raw_user_meta_data->>'display_name'), ''),
+        NULLIF(TRIM(u.raw_user_meta_data->>'company_name'), ''),
+        split_part(COALESCE(u.email, ''), '@', 1),
+        'User'
+    ),
+    LOWER(COALESCE(u.email, '')),
+    COALESCE(
+        NULLIF(TRIM(u.raw_user_meta_data->>'phone'), ''),
+        NULLIF(TRIM(u.phone), ''),
+        NULLIF(TRIM(u.raw_user_meta_data->>'company_phone'), ''),
+        ''
+    ),
+    CASE
+        WHEN COALESCE(u.raw_user_meta_data->>'role', '') IN ('business', 'individual', 'admin') THEN u.raw_user_meta_data->>'role'
+        ELSE 'individual'
+    END,
+    CASE WHEN u.raw_user_meta_data->>'preferred_language' = 'fr' THEN 'fr' ELSE 'en' END,
+    COALESCE(NULLIF(TRIM(u.raw_user_meta_data->>'company_name'), ''), ''),
+    COALESCE(NULLIF(TRIM(u.raw_user_meta_data->>'company_phone'), ''), ''),
+    COALESCE(NULLIF(TRIM(u.raw_user_meta_data->>'hq_location'), ''), ''),
+    COALESCE(NULLIF(TRIM(u.raw_user_meta_data->>'registration_number'), ''), ''),
+    COALESCE(NULLIF(TRIM(u.raw_user_meta_data->>'website_url'), ''), ''),
+    COALESCE(u.created_at, TIMEZONE('utc', NOW())),
+    TIMEZONE('utc', NOW())
+FROM auth.users u
+WHERE LOWER(COALESCE(u.email, '')) NOT LIKE '%@repara.demo'
+ON CONFLICT (id) DO UPDATE SET
+    username = COALESCE(NULLIF(public.profiles.username, ''), EXCLUDED.username),
+    email = COALESCE(NULLIF(public.profiles.email, ''), EXCLUDED.email),
+    phone = COALESCE(NULLIF(public.profiles.phone, ''), EXCLUDED.phone),
+    company_name = COALESCE(NULLIF(public.profiles.company_name, ''), EXCLUDED.company_name),
+    company_phone = COALESCE(NULLIF(public.profiles.company_phone, ''), EXCLUDED.company_phone),
+    hq_location = COALESCE(NULLIF(public.profiles.hq_location, ''), EXCLUDED.hq_location),
+    registration_number = COALESCE(NULLIF(public.profiles.registration_number, ''), EXCLUDED.registration_number),
+    website_url = COALESCE(NULLIF(public.profiles.website_url, ''), EXCLUDED.website_url),
+    updated_at = TIMEZONE('utc', NOW());
 
 INSERT INTO public.username_index (id, email, uid)
-VALUES ('junior mbarga', 'junior.mbarga@repara.demo', 'a1111111-1111-4111-8111-111111111101')
+SELECT LOWER(TRIM(p.username)), LOWER(COALESCE(p.email, '')), p.id::text
+FROM public.profiles p
+WHERE p.username IS NOT NULL
+  AND TRIM(p.username) != ''
+  AND LOWER(COALESCE(p.email, '')) NOT LIKE '%@repara.demo'
 ON CONFLICT (id) DO UPDATE SET
-    email = EXCLUDED.email,
+    email = COALESCE(NULLIF(EXCLUDED.email, ''), public.username_index.email),
     uid = EXCLUDED.uid;
-
--- Seed Gig 1: Plumbing Repair
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type, packages
-) VALUES (
-    'seed_gig_plumber',
-    'a1111111-1111-4111-8111-111111111101'::uuid,
-    'local',
-    'Emergency Plumbing & Pipe Fitting',
-    'Dépannage Plomberie & Tuyauterie d''Urgence',
-    'Home Repair & Maintenance',
-    'Réparation & Entretien Domicile',
-    'Rapid diagnostic and repair for all household water leaks, blocked drains, and water heater issues in Douala.',
-    'Diagnostic et réparation rapides pour toutes les fuites d''eau, canalisations bouchées et chauffe-eau à Douala.',
-    5000,
-    15,
-    'https://images.unsplash.com/photo-1581092335397-9583fe92d232?w=800&auto=format&fit=crop&q=80',
-    'image',
-    '[{"tier":"basic","price":5000,"name_en":"Call-out & Diagnosis","name_fr":"Déplacement & Diagnostic","deliveryDays":1,"revisions":0}]'::jsonb
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 2: Solange Fotso (Electrician - Yaoundé)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a2222222-2222-4222-8222-222222222202'::uuid,
-    'Solange Fotso',
-    'solange.fotso@repara.demo',
-    '+237672223344',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=400&auto=format&fit=crop&q=80',
-    'Certified electrical engineer and residential technician. Specializing in circuit breakers, solar installations, and wiring.',
-    ARRAY['Electrician', 'Solar Panels', 'Wiring', 'Circuit Breakers']::text[],
-    'Bastos, Yaoundé',
-    'en'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    skills = EXCLUDED.skills,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.username_index (id, email, uid)
-VALUES ('solange fotso', 'solange.fotso@repara.demo', 'a2222222-2222-4222-8222-222222222202')
-ON CONFLICT (id) DO UPDATE SET
-    email = EXCLUDED.email,
-    uid = EXCLUDED.uid;
-
--- Seed Gig 2: Electrical Services
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type, packages
-) VALUES (
-    'seed_gig_electrician',
-    'a2222222-2222-4222-8222-222222222202'::uuid,
-    'local',
-    'Electrical Installation & Troubleshooting',
-    'Installation & Dépannage Électrique',
-    'Home Repair & Maintenance',
-    'Réparation & Entretien Domicile',
-    'Professional home and commercial electrical diagnostics, power backup setups, and wiring repairs in Yaoundé.',
-    'Diagnostic électrique résidentiel et commercial, configuration d''onduleurs/groupes et réparations à Yaoundé.',
-    7500,
-    20,
-    'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?w=800&auto=format&fit=crop&q=80',
-    'image',
-    '[{"tier":"basic","price":7500,"name_en":"Inspection & Minor Fix","name_fr":"Inspection & Réparation Légère","deliveryDays":1,"revisions":0}]'::jsonb
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 3: Yannick Onana (AC Technician - Douala)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a3333333-3333-4333-8333-333333333303'::uuid,
-    'Yannick Onana',
-    'yannick.onana@repara.demo',
-    '+237673334455',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&auto=format&fit=crop&q=80',
-    'Cooling systems and generator specialist. Fast recharge, compressor repair, and regular maintenance.',
-    ARRAY['AC Technician', 'Generator Repair', 'Refrigeration']::text[],
-    'Bonapriso, Douala',
-    'fr'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    skills = EXCLUDED.skills,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.username_index (id, email, uid)
-VALUES ('yannick onana', 'yannick.onana@repara.demo', 'a3333333-3333-4333-8333-333333333303')
-ON CONFLICT (id) DO UPDATE SET
-    email = EXCLUDED.email,
-    uid = EXCLUDED.uid;
-
--- Seed Gig 3: Air Conditioner Repair
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type, packages
-) VALUES (
-    'seed_gig_ac_tech',
-    'a3333333-3333-4333-8333-333333333303'::uuid,
-    'local',
-    'Air Conditioner Cleaning & Gas Refill',
-    'Entretien Climatiseur & Recharge Gaz',
-    'Home Repair & Maintenance',
-    'Réparation & Entretien Domicile',
-    'Complete AC servicing: antibacterial cleaning, freon gas top-up, and cooling performance checks.',
-    'Service complet de climatisation : nettoyage antibactérien, recharge de gaz fréon et optimisation du refroidissement.',
-    10000,
-    15,
-    'https://images.unsplash.com/photo-1621905252507-b35492cc74b4?w=800&auto=format&fit=crop&q=80',
-    'image',
-    '[{"tier":"basic","price":10000,"name_en":"AC Full Service","name_fr":"Entretien Complet Climatiseur","deliveryDays":1,"revisions":0}]'::jsonb
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 4: Paulina Nkwenti (Painter - Bamenda, Northwest)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a4444444-4444-4444-8444-444444444404'::uuid,
-    'Paulina Nkwenti',
-    'paulina.nkwenti@repara.demo',
-    '+237674445566',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80',
-    'Professional interior and exterior painting contractor with 7 years of work in Bamenda. Clean lines, waterproofing, and modern palettes.',
-    ARRAY['Painting', 'Waterproofing', 'Wall Finishing']::text[],
-    'Commercial Avenue, Bamenda (Northwest)',
-    'en'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type
-) VALUES (
-    'seed_gig_painter_nw',
-    'a4444444-4444-4444-8444-444444444404'::uuid,
-    'local',
-    'Professional Interior & Exterior Painting',
-    'Peinture Bâtiment Intérieure & Extérieure',
-    'Painting & Finishing',
-    'Peinture & Finition',
-    'High-grade wall preparation, anti-damp coatings, and precision spray and brush painting in Bamenda.',
-    'Préparation soignée des murs, traitements anti-humidité et peinture de finition haute qualité à Bamenda.',
-    15000,
-    25,
-    'https://images.unsplash.com/photo-1589939705384-5185137a7f0f?w=800&auto=format&fit=crop&q=80',
-    'image'
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 5: Fabrice Tcheutchoua (Carpenter - Bafoussam, West)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a5555555-5555-4555-8555-555555555505'::uuid,
-    'Fabrice Tcheutchoua',
-    'fabrice.t@repara.demo',
-    '+237675556677',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=400&auto=format&fit=crop&q=80',
-    'Master carpenter and cabinet maker in Bafoussam. Custom hardwood doors, roof framing, and modern kitchen cabinetry.',
-    ARRAY['Carpentry', 'Cabinet Making', 'Roof Framing']::text[],
-    'Bafoussam (West Region)',
-    'fr'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type
-) VALUES (
-    'seed_gig_carpenter_west',
-    'a5555555-5555-4555-8555-555555555505'::uuid,
-    'local',
-    'Custom Woodwork & Hardwood Furniture',
-    'Menuiserie Bois Massif & Meubles sur Mesure',
-    'Carpentry & Woodwork',
-    'Menuiserie & Bois',
-    'Custom teak and iroko woodwork, wardrobe construction, and roof truss repairs across West Region.',
-    'Menuiserie en bois massif (iroko, teck), placards sur mesure et charpentes dans toute la région de l''Ouest.',
-    20000,
-    30,
-    'https://images.unsplash.com/photo-1544816155-12df9643f363?w=800&auto=format&fit=crop&q=80',
-    'image'
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 6: Divine Enow (Welder - Buea, Southwest)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a6666666-6666-4666-8666-666666666606'::uuid,
-    'Divine Enow',
-    'divine.enow@repara.demo',
-    '+237676667788',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=400&auto=format&fit=crop&q=80',
-    'Certified arc and MIG welder serving Buea and Limbe. High security burglary gates, railings, and metal structures.',
-    ARRAY['Welder', 'Metal Fabrication', 'Burglar Proofing']::text[],
-    'Molyko, Buea (Southwest)',
-    'en'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type
-) VALUES (
-    'seed_gig_welder_sw',
-    'a6666666-6666-4666-8666-666666666606'::uuid,
-    'local',
-    'Metal Gate Welding & Security Grills',
-    'Soudure Portail Métallique & Grilles Antivol',
-    'Welding & Metalwork',
-    'Soudure & Métallerie',
-    'Heavy duty steel sliding gates, window security bars, and metal railings in Buea and Limbe.',
-    'Portails coulissants blindés, antivols fenêtres et garde-corps en fer forgé à Buéa et Limbé.',
-    25000,
-    20,
-    'https://images.unsplash.com/photo-1504917599217-d4dc5ebe6122?w=800&auto=format&fit=crop&q=80',
-    'image'
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 7: Oumarou Bouba (Generator Specialist - Garoua, North)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a7777777-7777-4777-8777-777777777707'::uuid,
-    'Oumarou Bouba',
-    'oumarou.bouba@repara.demo',
-    '+237677778899',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=400&auto=format&fit=crop&q=80',
-    'Diesel generator and electric pump mechanic serving businesses and residences in Garoua and the Grand North.',
-    ARRAY['Generator Repair', 'Industrial Motors', 'Water Pumps']::text[],
-    'Garoua (North Region)',
-    'fr'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type
-) VALUES (
-    'seed_gig_generator_north',
-    'a7777777-7777-4777-8777-777777777707'::uuid,
-    'local',
-    'Generator Overhaul & Industrial Maintenance',
-    'Dépannage Groupe Électrogène & Moteurs',
-    'Generator Repair',
-    'Groupes Électrogènes',
-    'Diesel generator maintenance, oil change, injector servicing, and automatic transfer switch (ATS) setups in Garoua.',
-    'Entretien complet de groupes diesel, révision injecteurs et inverseurs de source automatiques à Garoua.',
-    30000,
-    40,
-    'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=800&auto=format&fit=crop&q=80',
-    'image'
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 8: Ibrahim Bello (Solar Tech - Maroua, Far North)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a8888888-8888-4888-8888-888888888808'::uuid,
-    'Ibrahim Bello',
-    'ibrahim.bello@repara.demo',
-    '+237678889900',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=400&auto=format&fit=crop&q=80',
-    'Solar technician and renewable energy specialist in Maroua. High-efficiency solar panels, hybrid inverters, and battery storage.',
-    ARRAY['Solar Panels', 'Inverters', 'Backup Power']::text[],
-    'Maroua (Far North Region)',
-    'fr'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type
-) VALUES (
-    'seed_gig_solar_fn',
-    'a8888888-8888-4888-8888-888888888808'::uuid,
-    'local',
-    'Solar System Installation & Battery Backup',
-    'Installation Solaire & Onduleurs Hybrides',
-    'Solar Panels & Inverters',
-    'Panneaux Solaires & Onduleurs',
-    'High-yield photovoltaic setups tailored for hot Sahelian climate, solar boreholes, and lithium storage in Maroua.',
-    'Installations solaires adaptées au climat sahélien, pompage solaire et stockage lithium à Maroua.',
-    35000,
-    50,
-    'https://images.unsplash.com/photo-1509391365360-2e959784a276?w=800&auto=format&fit=crop&q=80',
-    'image'
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 9: Jean-Pierre Mvondo (Plumber - Kribi, South)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'a9999999-9999-4999-8999-999999999909'::uuid,
-    'Jean-Pierre Mvondo',
-    'jp.mvondo@repara.demo',
-    '+237679990011',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=400&auto=format&fit=crop&q=80',
-    'Experienced plumbing and maritime pipeline technician in Kribi. Residential installations, pool pumping, and drainage.',
-    ARRAY['Plumber', 'Pool Maintenance', 'Drainage Systems']::text[],
-    'Kribi (South Region)',
-    'fr'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type
-) VALUES (
-    'seed_gig_plumber_south',
-    'a9999999-9999-4999-8999-999999999909'::uuid,
-    'local',
-    'Sanitary Plumbing & Water Pump Setup',
-    'Plomberie Sanitaire & Surpresseur d''Eau',
-    'Home Repair & Maintenance',
-    'Réparation & Entretien Domicile',
-    'Booster pump installations, domestic water towers, and emergency pipe repair in Kribi and Ebolowa.',
-    'Installation de surpresseurs, châteaux d''eau domestiques et tuyauterie sous pression à Kribi et Ebolowa.',
-    12000,
-    25,
-    'https://images.unsplash.com/photo-1585704032915-c3400ca199e7?w=800&auto=format&fit=crop&q=80',
-    'image'
-) ON CONFLICT (id) DO NOTHING;
-
--- Seed Artisan 10: Samuel Ndongo (Electrician - Bertoua, East)
-INSERT INTO public.profiles (
-    id, username, email, phone, role, is_verified, verification_label,
-    profile_pic, bio, skills, hq_location, preferred_language
-) VALUES (
-    'b1010101-1010-4010-8010-101010101010'::uuid,
-    'Samuel Ndongo',
-    'samuel.ndongo@repara.demo',
-    '+237670001122',
-    'individual',
-    true,
-    'verified',
-    'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=400&auto=format&fit=crop&q=80',
-    'Certified building electrician in Bertoua. Electrical installations, high load meters, and sawmill equipment wiring.',
-    ARRAY['Electrician', 'Industrial Wiring', 'Panel Upgrades']::text[],
-    'Bertoua (East Region)',
-    'fr'
-) ON CONFLICT (id) DO UPDATE SET
-    username = EXCLUDED.username,
-    is_verified = true,
-    verification_label = 'verified';
-
-INSERT INTO public.gigs (
-    id, seller_id, gig_type, title_en, title_fr, category_en, category_fr,
-    description_en, description_fr, price, service_radius, media_url, media_type
-) VALUES (
-    'seed_gig_electrician_east',
-    'b1010101-1010-4010-8010-101010101010'::uuid,
-    'local',
-    'Industrial & Residential Electrical Wiring',
-    'Câblage Électrique Résidentiel & Industriel',
-    'Home Repair & Maintenance',
-    'Réparation & Entretien Domicile',
-    'Three-phase electrical installations, circuit breaker boxes, and workshop cabling in Bertoua.',
-    'Installations électriques triphasées, coffrets de protection et câblage d''ateliers à Bertoua.',
-    15000,
-    30,
-    'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?w=800&auto=format&fit=crop&q=80',
-    'image'
-) ON CONFLICT (id) DO NOTHING;
 

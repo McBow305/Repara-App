@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo, useCallback, Suspense, lazy } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef, Suspense, lazy } from 'react';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { backend } from '../services/backend';
@@ -7,7 +7,7 @@ import { MapPin, Star, Verified, CheckCircle, Clock, X, Settings } from 'lucide-
 import { motion, AnimatePresence } from 'motion/react';
 import { SmartDiagnoseSearch } from '../components/SmartDiagnoseSearch';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
-import { getLocalizedGig } from '../services/gigTranslator';
+import { getLocalizedGig, needsServerTranslation, translateCategory } from '../services/gigTranslator';
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
 import { useNavigate } from 'react-router-dom';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
@@ -183,6 +183,45 @@ export const BuyerHome = () => {
   useEffect(() => {
     fetchMarketplace();
   }, [fetchMarketplace]);
+
+  const translatedAttemptedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (gigs.length === 0) return;
+    const pending = gigs.filter((g) => {
+      if (!needsServerTranslation(g, locale)) return false;
+      const attemptKey = `${g.id}:${locale}:${g.title_en}:${g.title_fr}:${g.description_en.slice(0, 40)}:${g.description_fr.slice(0, 40)}`;
+      return !translatedAttemptedRef.current.has(attemptKey);
+    });
+    if (pending.length === 0) return;
+
+    const batch = pending.slice(0, 20);
+    for (const g of batch) {
+      translatedAttemptedRef.current.add(
+        `${g.id}:${locale}:${g.title_en}:${g.title_fr}:${g.description_en.slice(0, 40)}:${g.description_fr.slice(0, 40)}`
+      );
+    }
+
+    let cancelled = false;
+    backend
+      .translateGigs(batch, locale)
+      .then((translations) => {
+        if (cancelled || Object.keys(translations).length === 0) return;
+        setGigs((prev) =>
+          prev.map((g) => {
+            const tr = translations[g.id];
+            return tr ? { ...g, ...tr } : g;
+          })
+        );
+      })
+      .catch(() => {
+        // Translation unavailable cleanly falls back to available fields
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [gigs, locale]);
 
   useEffect(() => {
     if (!isVisible) return;
@@ -373,13 +412,23 @@ export const BuyerHome = () => {
       if (verifiedOnly && !seller?.isVerified) return false;
 
       if (selectedCategories.length > 0) {
-        const enCat = gig.category_en;
-        if (!selectedCategories.includes(enCat)) return false;
+        const gigCatRaw = gig.category_en || gig.category_fr || '';
+        const canonicalGigCat = translateCategory(gigCatRaw, 'en');
+        const matchesSelected = selectedCategories.some(
+          (sel) =>
+            sel.toLowerCase() === gigCatRaw.toLowerCase() ||
+            translateCategory(sel, 'en') === canonicalGigCat
+        );
+        if (!matchesSelected) return false;
       }
 
       const q = debouncedSearchQuery.toLowerCase();
       if (q) {
-        const matchesTitle = gig.title_en.toLowerCase().includes(q) || gig.title_fr.toLowerCase().includes(q);
+        const matchesTitle =
+          gig.title_en.toLowerCase().includes(q) ||
+          gig.title_fr.toLowerCase().includes(q) ||
+          (gig.description_en || '').toLowerCase().includes(q) ||
+          (gig.description_fr || '').toLowerCase().includes(q);
         const matchesCategory = gig.category_en.toLowerCase().includes(q) || gig.category_fr.toLowerCase().includes(q);
         if (!matchesTitle && !matchesCategory) return false;
       }
@@ -556,14 +605,30 @@ export const BuyerHome = () => {
            <h3 className="font-display font-bold text-lg mb-4 flex items-center gap-2">
              <Clock size={18} /> {locale === 'en' ? 'My Orders' : 'Mes Commandes'}
            </h3>
-           {orders.length === 0 && <p className="text-sm text-coffee/50">No active orders.</p>}
+           {orders.length === 0 && (
+             <p className="text-sm text-coffee/50">
+               {locale === 'en' ? 'No active orders.' : 'Aucune commande active.'}
+             </p>
+           )}
            <div className="space-y-4">
-             {orders.map(order => (
+             {orders.map(order => {
+               const orderTitle =
+                 (locale === 'en' ? order.gigTitleEn : order.gigTitleFr) ||
+                 order.gigTitleEn ||
+                 order.gigTitleFr;
+               return (
                <div key={order.id} className="border border-coffee/10 rounded-xl p-3 text-sm relative group cursor-pointer hover:bg-cream-alt transition-colors" onClick={() => setActivityOrder(order)}>
-                  <h4 className="font-bold text-coffee mb-1">Order #{order.id.slice(0,5)}</h4>
+                  <h4 className="font-bold text-coffee mb-0.5">
+                    {locale === 'en' ? 'Order' : 'Commande'} #{order.id.slice(0,5)}
+                  </h4>
+                  {orderTitle && (
+                    <p className="text-xs text-coffee/70 truncate mb-2">{orderTitle}</p>
+                  )}
                   <div className="flex justify-between items-center mb-3">
                     <span className={`px-2 py-0.5 rounded text-xs font-bold ${order.status === 'completed' ? 'bg-coffee text-cream' : 'bg-cream border border-coffee text-coffee'}`}>
-                      {order.status === 'completed' ? 'Completed' : 'Ongoing'}
+                      {order.status === 'completed'
+                        ? (locale === 'en' ? 'Completed' : 'Terminée')
+                        : (locale === 'en' ? 'Ongoing' : 'En cours')}
                     </span>
                     <span className="text-xs text-coffee/50 font-medium group-hover:text-coffee transition-colors">
                       {locale === 'en' ? 'Activity' : 'Activité'} &rarr;
@@ -578,7 +643,7 @@ export const BuyerHome = () => {
                     </button>
                   )}
                </div>
-             ))}
+             );})}
            </div>
         </div>
       </aside>
@@ -745,7 +810,7 @@ export const BuyerHome = () => {
                  <div className="space-y-4">
                    {sellerServices.map(gig => (
                      <div key={gig.id} className="bg-white rounded-2xl flex flex-col sm:flex-row overflow-hidden border border-coffee/10 shadow-sm transition-all hover:shadow-md">
-                        <OptimizedImage src={gig.mediaUrl} fallbackName={gig.title_en} alt={gig.title_en} className="w-full sm:w-48 h-32 object-cover shrink-0" />
+                        <OptimizedImage src={gig.mediaUrl} fallbackName={getLocalizedGig(gig, locale).title} alt={getLocalizedGig(gig, locale).title} className="w-full sm:w-48 h-32 object-cover shrink-0" />
                         <div className="p-5 flex flex-col flex-1 justify-between">
                             <div>
                               <div className="flex justify-between items-start mb-2">
@@ -857,8 +922,8 @@ export const BuyerHome = () => {
             </h2>
             <p className="text-coffee/80 text-sm mb-4">
               {locale === 'en' 
-                ? `Request to hire for "${hireConfirmGig.title_en}" (${hireConfirmGig.price.toLocaleString()} FCFA). The specialist will receive your handshake request.` 
-                : `Demander à engager pour "${hireConfirmGig.title_fr}" (${hireConfirmGig.price.toLocaleString()} FCFA). Le prestataire recevra votre demande.`}
+                ? `Request to hire for "${getLocalizedGig(hireConfirmGig, locale).title}" (${hireConfirmGig.price.toLocaleString()} FCFA). The specialist will receive your handshake request.` 
+                : `Demander à engager pour "${getLocalizedGig(hireConfirmGig, locale).title}" (${hireConfirmGig.price.toLocaleString()} FCFA). Le prestataire recevra votre demande.`}
             </p>
 
             <div className="bg-cream-alt p-3.5 rounded-xl border border-coffee/10 text-xs text-coffee mb-5 space-y-1">
@@ -957,7 +1022,7 @@ export const BuyerHome = () => {
                 {locale === 'en' ? 'New Contract' : 'Nouveau Contrat'}
               </div>
               <div className="p-4 flex-1 flex flex-col justify-center items-center text-center bg-cream-alt">
-                <p className="font-bold text-coffee text-xl mb-2">{animatingGig.title_en}</p>
+                <p className="font-bold text-coffee text-xl mb-2">{getLocalizedGig(animatingGig, locale).title}</p>
                 <div className="w-16 h-1 bg-gold/50 rounded-full"></div>
               </div>
             </div>
