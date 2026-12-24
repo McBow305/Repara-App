@@ -32,6 +32,19 @@ import {
   needsBilingualTranslation,
   TranslationConfigError,
 } from './server/gigTranslation.ts';
+import {
+  UPLOAD_POLICIES,
+  isValidUploadPurpose,
+  isSafeStoredFileRoute,
+  RANDOM_FILE_NAME_RE,
+  mimeForStoredFileName,
+  processDataUriAndStore,
+  getKycFileMeta,
+  getSignedSupabaseKycUrl,
+  resolveSafeExternalFilePath,
+  deleteStoredFileByUrl,
+  type UploadScope,
+} from './server/fileStorage.ts';
 
 // ==========================================
 // 1. FILE PATHS & PERSISTENT DATA STORES
@@ -516,6 +529,7 @@ function isSafeMediaUrl(
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();
   if (!trimmed) return true;
+  if (isSafeStoredFileRoute(trimmed)) return true;
   if (trimmed.startsWith('data:')) {
     return validateBase64Upload(trimmed, opts).ok;
   }
@@ -1898,7 +1912,21 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '5mb' }));
+  const uploadJsonParser = express.json({ limit: '12mb' });
+  app.use(['/api/uploads', '/api/auth/register', '/api/profile/update', '/api/gigs/save'], uploadJsonParser);
+  app.use(express.json({ limit: '1mb' }));
+
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+      res.status(413).json({ error: 'Uploaded file or request exceeds the maximum allowed size.' });
+      return;
+    }
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    next(err);
+  });
 
   app.use((req, res, next) => {
     if (req.body && !checkPrototypePollution(req.body)) {
@@ -1930,6 +1958,120 @@ async function startServer() {
   const passwordResetLimiter = rateLimit({ windowMs: 15 * 60_000, max: 6, standardHeaders: true, legacyHeaders: false });
   const registerLimiter = rateLimit({ windowMs: 15 * 60_000, max: 15, standardHeaders: true, legacyHeaders: false });
   const writeSpamLimiter = rateLimit({ windowMs: 60_000, max: 30, standardHeaders: true, legacyHeaders: false });
+  const uploadLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      logSecurityEvent('UPLOAD_RATE_LIMIT_TRIPPED', { path: req.path }, req);
+      res.status(429).json({ error: 'Too many uploads. Please wait a minute.' });
+    },
+  });
+
+  // ==========================================
+  // 12B. SECURE FILE UPLOAD & EXTERNAL DELIVERY
+  // ==========================================
+  app.post('/api/uploads', requireAuth, uploadLimiter, async (req, res) => {
+    try {
+      const { purpose, dataUri, fileName } = req.body || {};
+      if (!isValidUploadPurpose(purpose)) {
+        res.status(400).json({ error: 'Invalid upload category.' });
+        return;
+      }
+      if (typeof dataUri !== 'string' || !dataUri.trim()) {
+        res.status(400).json({ error: 'Missing file payload.' });
+        return;
+      }
+      const ownerId = req.uid || 'anonymous';
+      if (supabaseServer) {
+        try {
+          await ensureServiceAuth();
+        } catch {
+          // continue; fileStorage handles fallback safely
+        }
+      }
+      const stored = await processDataUriAndStore({
+        dataUri,
+        purpose,
+        ownerId,
+        originalName: typeof fileName === 'string' ? fileName : undefined,
+        supabase: supabaseServer,
+      });
+      res.json({
+        success: true,
+        ...stored,
+        maxBytes: UPLOAD_POLICIES[purpose].maxBytes,
+      });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 400;
+      res.status(status).json({ error: err?.message || 'Upload failed validation.' });
+    }
+  });
+
+  app.get('/api/files/:scope/:fileName', async (req, res) => {
+    try {
+      const rawScope = getRouteParam(req.params.scope);
+      const fileName = getRouteParam(req.params.fileName);
+      if (rawScope !== 'media' && rawScope !== 'kyc') {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
+      const scope: UploadScope = rawScope;
+      if (!RANDOM_FILE_NAME_RE.test(fileName)) {
+        res.status(400).json({ error: 'Invalid file identifier.' });
+        return;
+      }
+
+      if (scope === 'kyc') {
+        const viewer = await resolveViewerFromRequest(req);
+        if (!viewer?.uid) {
+          res.status(401).json({ error: 'Authentication required to view private documents.' });
+          return;
+        }
+        const meta = getKycFileMeta(fileName);
+        if (!meta) {
+          res.status(404).json({ error: 'Document not found.' });
+          return;
+        }
+        if (!viewer.isAdmin && meta.ownerId !== viewer.uid) {
+          logSecurityEvent('IDOR_KYC_FILE_ACCESS', { fileName, callerId: viewer.uid }, req);
+          res.status(403).json({ error: 'Forbidden' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+
+        if (meta.storage === 'supabase' && supabaseServer) {
+          await ensureServiceAuth();
+          const signedUrl = await getSignedSupabaseKycUrl(supabaseServer, meta.ownerId, fileName, 120);
+          if (signedUrl) {
+            res.redirect(302, signedUrl);
+            return;
+          }
+        }
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      }
+
+      const targetPath = resolveSafeExternalFilePath(scope, fileName);
+      if (!targetPath || !fs.existsSync(targetPath)) {
+        res.status(404).json({ error: 'File not found.' });
+        return;
+      }
+      const mime = mimeForStoredFileName(fileName);
+      res.setHeader('Content-Type', mime);
+      if (mime === 'application/pdf') {
+        res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      } else {
+        res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+      }
+      res.sendFile(targetPath);
+    } catch {
+      res.status(500).json({ error: 'Failed to retrieve file.' });
+    }
+  });
   const pinAuthLimiter = rateLimit({
     windowMs: 15 * 60_000,
     max: 10,
@@ -2197,6 +2339,50 @@ async function startServer() {
         }
       }
 
+      // Store uploaded business doc & CEO ID images externally (validated, resaved, random UUID names)
+      let storedDocumentUrl = '';
+      if (typeof documentUrl === 'string' && documentUrl.trim()) {
+        const trimmedDoc = documentUrl.trim();
+        if (trimmedDoc.startsWith('data:')) {
+          const stored = await processDataUriAndStore({
+            dataUri: trimmedDoc,
+            purpose: 'business_doc',
+            ownerId: userId,
+            supabase: supabaseServer,
+          });
+          storedDocumentUrl = stored.url;
+        } else if (isSafeMediaUrl(trimmedDoc, { allowPdf: true, allowVideo: false })) {
+          storedDocumentUrl = trimmedDoc;
+        }
+      }
+      const storedIdImages = { front: '', back: '' };
+      if (safeIdImages.front) {
+        if (safeIdImages.front.startsWith('data:')) {
+          const stored = await processDataUriAndStore({
+            dataUri: safeIdImages.front,
+            purpose: 'kyc_id',
+            ownerId: userId,
+            supabase: supabaseServer,
+          });
+          storedIdImages.front = stored.url;
+        } else if (isSafeMediaUrl(safeIdImages.front, { allowPdf: false, allowVideo: false })) {
+          storedIdImages.front = safeIdImages.front;
+        }
+      }
+      if (safeIdImages.back) {
+        if (safeIdImages.back.startsWith('data:')) {
+          const stored = await processDataUriAndStore({
+            dataUri: safeIdImages.back,
+            purpose: 'kyc_id',
+            ownerId: userId,
+            supabase: supabaseServer,
+          });
+          storedIdImages.back = stored.url;
+        } else if (isSafeMediaUrl(safeIdImages.back, { allowPdf: false, allowVideo: false })) {
+          storedIdImages.back = safeIdImages.back;
+        }
+      }
+
       const profileRecord = buildSupabaseProfilePayload(
         {
           id: userId,
@@ -2209,17 +2395,14 @@ async function startServer() {
           profile_pic: `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=5C3A24&color=FAF3E7`,
           bio: '',
           skills: [],
-          id_images: safeIdImages,
+          id_images: storedIdImages,
           selfie_video: '',
           preferred_language: safePreferredLanguage,
           company_name: safeRole === 'business' ? displayName : '',
           company_phone: safeCompanyPhone,
           hq_location: safeHqLocation,
           registration_number: safeRegistrationNumber,
-          document_url:
-            typeof documentUrl === 'string' && documentUrl.trim()
-              ? documentUrl.trim().slice(0, 5_000_000)
-              : '',
+          document_url: storedDocumentUrl,
           website_url: safeWebsiteUrl,
           team_members: [],
           buyer_data: { orders: [] },
@@ -2252,7 +2435,11 @@ async function startServer() {
         token,
         csrfToken,
       });
-    } catch (e) {
+    } catch (e: any) {
+      if (typeof e?.status === 'number' && e.status >= 400 && e.status < 500) {
+        res.status(e.status).json({ error: e.message || 'Invalid uploaded file.' });
+        return;
+      }
       console.error('Register error:', e instanceof Error ? e.message : 'Registration error');
       res.status(500).json({ error: 'Registration failed. Please try again.' });
     }
@@ -2803,11 +2990,22 @@ async function startServer() {
 
       const nextPic = data.profilePic !== undefined ? data.profilePic : data.profile_pic;
       if (nextPic !== undefined) {
-        if (nextPic && !isSafeMediaUrl(nextPic, { allowPdf: false, allowVideo: false })) {
-          res.status(400).json({ error: 'Invalid profile picture format or file signature.' });
-          return;
+        const trimmedPic = String(nextPic || '').trim();
+        if (trimmedPic.startsWith('data:')) {
+          const stored = await processDataUriAndStore({
+            dataUri: trimmedPic,
+            purpose: 'avatar',
+            ownerId: userId,
+            supabase: supabaseServer,
+          });
+          supabaseUpdates.profile_pic = stored.url;
+        } else {
+          if (trimmedPic && !isSafeMediaUrl(trimmedPic, { allowPdf: false, allowVideo: false })) {
+            res.status(400).json({ error: 'Invalid profile picture format or file signature.' });
+            return;
+          }
+          supabaseUpdates.profile_pic = trimmedPic;
         }
-        supabaseUpdates.profile_pic = String(nextPic || '').trim();
       }
       if (data.bio !== undefined) supabaseUpdates.bio = sanitizeString(data.bio, 1000);
       if (data.skills !== undefined) {
@@ -2844,35 +3042,73 @@ async function startServer() {
       }
       if (data.documentUrl !== undefined || data.document_url !== undefined) {
         const docUrl = data.documentUrl ?? data.document_url;
-        if (docUrl && !isSafeMediaUrl(docUrl, { allowPdf: true, allowVideo: false })) {
-          res.status(400).json({ error: 'Invalid verification document format or signature.' });
-          return;
+        const trimmedDoc = typeof docUrl === 'string' ? docUrl.trim() : '';
+        if (trimmedDoc.startsWith('data:')) {
+          const stored = await processDataUriAndStore({
+            dataUri: trimmedDoc,
+            purpose: 'business_doc',
+            ownerId: userId,
+            supabase: supabaseServer,
+          });
+          supabaseUpdates.document_url = stored.url;
+        } else {
+          if (trimmedDoc && !isSafeMediaUrl(trimmedDoc, { allowPdf: true, allowVideo: false })) {
+            res.status(400).json({ error: 'Invalid verification document format or signature.' });
+            return;
+          }
+          supabaseUpdates.document_url = trimmedDoc;
         }
-        supabaseUpdates.document_url = typeof docUrl === 'string' ? docUrl.trim().slice(0, 5_000_000) : '';
       }
       if (data.idImages !== undefined || data.id_images !== undefined) {
         const imgs = data.idImages ?? data.id_images;
         if (imgs && typeof imgs === 'object') {
-          if (imgs.front && !isSafeMediaUrl(imgs.front, { allowPdf: false, allowVideo: false })) {
+          let front = imgs.front ? String(imgs.front).trim() : '';
+          let back = imgs.back ? String(imgs.back).trim() : '';
+          if (front.startsWith('data:')) {
+            const stored = await processDataUriAndStore({
+              dataUri: front,
+              purpose: 'kyc_id',
+              ownerId: userId,
+              supabase: supabaseServer,
+            });
+            front = stored.url;
+          } else if (front && !isSafeMediaUrl(front, { allowPdf: false, allowVideo: false })) {
             res.status(400).json({ error: 'Invalid front ID image format or signature.' });
             return;
           }
-          if (imgs.back && !isSafeMediaUrl(imgs.back, { allowPdf: false, allowVideo: false })) {
+          if (back.startsWith('data:')) {
+            const stored = await processDataUriAndStore({
+              dataUri: back,
+              purpose: 'kyc_id',
+              ownerId: userId,
+              supabase: supabaseServer,
+            });
+            back = stored.url;
+          } else if (back && !isSafeMediaUrl(back, { allowPdf: false, allowVideo: false })) {
             res.status(400).json({ error: 'Invalid back ID image format or signature.' });
             return;
           }
-          const front = imgs.front ? String(imgs.front).trim() : '';
-          const back = imgs.back ? String(imgs.back).trim() : '';
           supabaseUpdates.id_images = { front, back };
         }
       }
       if (data.selfieVideo !== undefined || data.selfie_video !== undefined) {
         const vid = data.selfieVideo ?? data.selfie_video;
-        if (vid && !isSafeMediaUrl(vid, { allowPdf: false, allowVideo: true })) {
-          res.status(400).json({ error: 'Invalid biometric video format or signature.' });
-          return;
+        const trimmedVid = vid ? String(vid).trim() : '';
+        if (trimmedVid.startsWith('data:')) {
+          const stored = await processDataUriAndStore({
+            dataUri: trimmedVid,
+            purpose: 'selfie_video',
+            ownerId: userId,
+            supabase: supabaseServer,
+          });
+          supabaseUpdates.selfie_video = stored.url;
+        } else {
+          if (trimmedVid && !isSafeMediaUrl(trimmedVid, { allowPdf: false, allowVideo: true })) {
+            res.status(400).json({ error: 'Invalid biometric video format or signature.' });
+            return;
+          }
+          supabaseUpdates.selfie_video = trimmedVid;
         }
-        supabaseUpdates.selfie_video = vid ? String(vid).trim() : '';
       }
       if (data.teamMembers !== undefined || data.team_members !== undefined) {
         const rawMembers = data.teamMembers ?? data.team_members;
@@ -2927,7 +3163,11 @@ async function startServer() {
         cacheStore.invalidatePrefix('gigs:'),
       ]);
       res.json({ success: true, user: finalUser });
-    } catch (err) {
+    } catch (err: any) {
+      if (typeof err?.status === 'number' && err.status >= 400 && err.status < 500) {
+        res.status(err.status).json({ error: err.message || 'Invalid uploaded file.' });
+        return;
+      }
       console.error('Failed to update profile:', err instanceof Error ? err.message : 'Profile update error');
       res.status(500).json({ error: 'Failed to update profile.' });
     }
@@ -2947,6 +3187,9 @@ async function startServer() {
       const isVerified = status === 'verified';
       saveStoredVerification(userId, isVerified, status);
       const existing = await findMergedProfileById(userId);
+      if (isVerified && existing?.selfie_video) {
+        await deleteStoredFileByUrl(existing.selfie_video, userId, supabaseServer);
+      }
       const savedVerified = saveStoredProfile(userId, {
         ...(existing || {}),
         id: userId,
@@ -3213,8 +3456,18 @@ async function startServer() {
         return;
       }
 
-      const mediaUrl = (gig && gig.mediaUrl) || (updates && updates.mediaUrl);
-      if (mediaUrl && !isSafeMediaUrl(mediaUrl, { allowPdf: false, allowVideo: true })) {
+      let mediaUrl = (gig && gig.mediaUrl) || (updates && updates.mediaUrl);
+      if (typeof mediaUrl === 'string' && mediaUrl.trim().startsWith('data:')) {
+        const trimmedMedia = mediaUrl.trim();
+        const isVideoData = /^data:video\//i.test(trimmedMedia);
+        const stored = await processDataUriAndStore({
+          dataUri: trimmedMedia,
+          purpose: isVideoData ? 'gig_video' : 'gig_image',
+          ownerId: sellerId,
+          supabase: supabaseServer,
+        });
+        mediaUrl = stored.url;
+      } else if (mediaUrl && !isSafeMediaUrl(mediaUrl, { allowPdf: false, allowVideo: true })) {
         res.status(400).json({ error: 'Invalid gig media format or file signature.' });
         return;
       }
@@ -3329,7 +3582,11 @@ async function startServer() {
       await cacheStore.invalidatePrefix('gigs:');
 
       res.json({ success: true, gig: saved || payload });
-    } catch (err) {
+    } catch (err: any) {
+      if (typeof err?.status === 'number' && err.status >= 400 && err.status < 500) {
+        res.status(err.status).json({ error: err.message || 'Invalid uploaded media.' });
+        return;
+      }
       console.error('Failed to save gig:', err instanceof Error ? err.message : 'Save gig error');
       res.status(500).json({ error: 'Failed to save gig.' });
     }

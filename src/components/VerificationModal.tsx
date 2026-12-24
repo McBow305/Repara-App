@@ -18,6 +18,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { backend } from '../services/backend';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
+import { uploadValidatedFile, CLIENT_UPLOAD_POLICIES } from '../utils/fileUpload';
 
 interface VerificationModalProps {
   onClose: () => void;
@@ -72,71 +73,27 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
     }
   };
 
-  // Helper to compress image
-  const compressImage = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const MAX_DIM = 960;
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > MAX_DIM) {
-              height = Math.round((height * MAX_DIM) / width);
-              width = MAX_DIM;
-            }
-          } else {
-            if (height > MAX_DIM) {
-              width = Math.round((width * MAX_DIM) / height);
-              height = MAX_DIM;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, 0, 0, width, height);
-          const webp = canvas.toDataURL('image/webp', 0.80);
-          resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.75));
-        };
-        img.onerror = reject;
-        img.src = e.target?.result as string;
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-  };
-
   const handleIdFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, side: 'front' | 'back') => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type)) {
-      setErrorMessage(
-        locale === 'en'
-          ? 'Only JPG, PNG, or WebP images are accepted for ID upload.'
-          : 'Seules les images JPG, PNG ou WebP sont acceptées.'
-      );
-      e.target.value = '';
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMessage(locale === 'en' ? 'Image must be under 5MB.' : 'Image inférieure à 5 Mo requise.');
-      e.target.value = '';
-      return;
-    }
+    setErrorMessage('');
     try {
       setLoading(true);
-      const compressed = await compressImage(file);
+      const uploaded = await uploadValidatedFile(file, 'kyc_id', {
+        fileName: file.name,
+        locale: locale as 'en' | 'fr',
+      });
       if (side === 'front') {
-        setIdFrontUrl(compressed);
+        setIdFrontUrl(uploaded.url);
       } else {
-        setIdBackUrl(compressed);
+        setIdBackUrl(uploaded.url);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to process ID file:', err);
-      setErrorMessage(locale === 'en' ? 'Failed to process image' : 'Échec du traitement de l\'image');
+      setErrorMessage(
+        err?.message ||
+          (locale === 'en' ? 'Failed to process image' : 'Échec du traitement de l\'image')
+      );
     } finally {
       setLoading(false);
       e.target.value = '';
@@ -166,7 +123,7 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
     }
   };
 
-  const snapIdPhoto = () => {
+  const snapIdPhoto = async () => {
     if (!idCameraVideoRef.current) return;
     const video = idCameraVideoRef.current;
     const canvas = document.createElement('canvas');
@@ -174,15 +131,33 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
     canvas.height = video.videoHeight || 720;
     const ctx = canvas.getContext('2d');
     ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const webp = canvas.toDataURL('image/webp', 0.82);
-    const dataUrl = webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.8);
-
-    if (activeCameraTarget === 'front') {
-      setIdFrontUrl(dataUrl);
-    } else if (activeCameraTarget === 'back') {
-      setIdBackUrl(dataUrl);
-    }
+    const target = activeCameraTarget;
     closeIdCamera();
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/webp', 0.82)
+    );
+    if (!blob) return;
+
+    try {
+      setLoading(true);
+      const uploaded = await uploadValidatedFile(blob, 'kyc_id', {
+        fileName: 'capture.webp',
+        locale: locale as 'en' | 'fr',
+      });
+      if (target === 'front') {
+        setIdFrontUrl(uploaded.url);
+      } else if (target === 'back') {
+        setIdBackUrl(uploaded.url);
+      }
+    } catch (err: any) {
+      setErrorMessage(
+        err?.message ||
+          (locale === 'en' ? 'Failed to upload captured ID photo.' : 'Échec du téléversement.')
+      );
+    } finally {
+      setLoading(false);
+    }
   };
 
   const closeIdCamera = () => {
@@ -250,16 +225,30 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
         }
       };
 
-      mediaRecorder.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, { type: mimeType || 'video/webm' });
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          setSelfieVideoUrl(reader.result as string);
-          stopCameraStream(faceCameraStream);
-          setFaceCameraStream(null);
-          setFaceScanRecording(false);
-        };
-        reader.readAsDataURL(blob);
+      mediaRecorder.onstop = async () => {
+        const finalMime = mimeType || 'video/webm';
+        const blob = new Blob(recordedChunksRef.current, { type: finalMime });
+        stopCameraStream(faceCameraStream);
+        setFaceCameraStream(null);
+        setFaceScanRecording(false);
+        try {
+          setLoading(true);
+          const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
+          const uploaded = await uploadValidatedFile(blob, 'selfie_video', {
+            fileName: `scan.${ext}`,
+            locale: locale as 'en' | 'fr',
+          });
+          setSelfieVideoUrl(uploaded.url);
+        } catch (err: any) {
+          setCameraPermissionError(
+            err?.message ||
+              (locale === 'en'
+                ? 'Recorded video exceeds the 5MB limit or failed validation.'
+                : 'La vidéo dépasse la limite de 5 Mo ou a échoué à la validation.')
+          );
+        } finally {
+          setLoading(false);
+        }
       };
 
       mediaRecorder.start(250);
@@ -533,14 +522,14 @@ export const VerificationModal = ({ onClose }: VerificationModalProps) => {
               <input 
                 ref={idFileInputRefFront} 
                 type="file" 
-                accept="image/*" 
+                accept={CLIENT_UPLOAD_POLICIES.kyc_id.acceptAttr} 
                 onChange={(e) => handleIdFileUpload(e, 'front')} 
                 className="hidden" 
               />
               <input 
                 ref={idFileInputRefBack} 
                 type="file" 
-                accept="image/*" 
+                accept={CLIENT_UPLOAD_POLICIES.kyc_id.acceptAttr} 
                 onChange={(e) => handleIdFileUpload(e, 'back')} 
                 className="hidden" 
               />

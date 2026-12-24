@@ -7,6 +7,7 @@ import { ServiceGig } from '../services/types';
 import { translateTextToLocale, translateCategory, getLocalizedGig } from '../services/gigTranslator';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
+import { uploadValidatedFile, GIG_MEDIA_ACCEPT } from '../utils/fileUpload';
 
 export const POPULAR_CATEGORIES = [
   { value: 'Plumber', en: 'Plumber', fr: 'Plombier' },
@@ -136,118 +137,42 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
     }, 2000);
   };
 
-  const processMediaFile = (file: File) => {
-    const allowedImages = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    const allowedVideos = ['video/mp4', 'video/webm', 'video/quicktime'];
-    if (!allowedImages.includes(file.type) && !allowedVideos.includes(file.type)) {
-      setFileError(
-        locale === 'en'
-          ? 'Unsupported file format. Please upload JPG, PNG, WebP, MP4, or WebM.'
-          : 'Format non supporté. Utilisez JPG, PNG, WebP, MP4 ou WebM.'
-      );
-      return;
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      setFileError(locale === 'en' ? 'File too large (Max 15MB)' : 'Fichier trop volumineux (Max 15MB)');
-      return;
-    }
-    const isVideo = file.type.startsWith('video/');
+  const processMediaFile = async (file: File) => {
+    const lowerName = file.name.toLowerCase();
+    const isVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|webm|mov)$/i.test(lowerName);
+    const purpose = isVideo ? 'gig_video' : 'gig_image';
+
     setFileError('');
-
-    if (isVideo) {
-      // Create thumbnail from video and safely handle video storage
-      const video = document.createElement('video');
-      video.preload = 'metadata';
-      video.muted = true;
-      video.playsInline = true;
-      const objectUrl = URL.createObjectURL(file);
-      video.src = objectUrl;
-
-      video.onloadeddata = () => {
-        video.currentTime = Math.min(1.0, (video.duration || 1) / 2);
-      };
-
-      video.onseeked = () => {
-        try {
-          const canvas = document.createElement('canvas');
-          const MAX_SIZE = 640;
-          let width = video.videoWidth || 640;
-          let height = video.videoHeight || 360;
-
-          if (width > MAX_SIZE) {
-            height = Math.round(height * (MAX_SIZE / width));
-            width = MAX_SIZE;
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(video, 0, 0, width, height);
-          const webpThumb = canvas.toDataURL('image/webp', 0.78);
-          const thumbUrl = webpThumb.startsWith('data:image/webp') ? webpThumb : canvas.toDataURL('image/jpeg', 0.75);
-
-          if (file.size <= 450 * 1024) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              setCoverImage({ url: reader.result as string, type: 'video' });
-            };
-            reader.readAsDataURL(file);
-          } else {
-            // For larger videos, store the high-res generated thumbnail preview to stay within document limits
-            setCoverImage({ url: thumbUrl, type: 'video' });
-          }
-        } catch (err) {
-          console.error('Video thumbnail extraction error:', err);
-        } finally {
-          URL.revokeObjectURL(objectUrl);
-        }
-      };
-
-      video.onerror = () => {
-        URL.revokeObjectURL(objectUrl);
-        setFileError(locale === 'en' ? 'Could not read video file.' : 'Impossible de lire le fichier vidéo.');
-      };
-    } else {
-      // Process photo: resize to max 640px and compress to 0.70 JPEG (~40KB)
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const MAX_SIZE = 640;
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > MAX_SIZE) {
-              height = Math.round(height * (MAX_SIZE / width));
-              width = MAX_SIZE;
-            }
-          } else {
-            if (height > MAX_SIZE) {
-              width = Math.round(width * (MAX_SIZE / height));
-              height = MAX_SIZE;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, 0, 0, width, height);
-          const webpUrl = canvas.toDataURL('image/webp', 0.78);
-          setCoverImage({ url: webpUrl.startsWith('data:image/webp') ? webpUrl : canvas.toDataURL('image/jpeg', 0.72), type: 'image' });
-        };
-        img.onerror = () => {
-          setFileError(locale === 'en' ? 'Could not load image.' : 'Impossible de charger l\'image.');
-        };
-        img.src = reader.result as string;
-      };
-      reader.readAsDataURL(file);
+    setLoading(true);
+    try {
+      const uploaded = await uploadValidatedFile(file, purpose, {
+        fileName: file.name,
+        locale: locale as 'en' | 'fr',
+      });
+      setCoverImage({
+        url: uploaded.url,
+        type: isVideo ? 'video' : 'image',
+      });
+    } catch (err: any) {
+      setFileError(
+        err?.message ||
+          (locale === 'en'
+            ? 'Unsupported file format or size limit exceeded.'
+            : 'Format non supporté ou taille maximale dépassée.')
+      );
+    } finally {
+      setLoading(false);
     }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      processMediaFile(file);
+      void processMediaFile(file);
     }
+    e.target.value = '';
   };
 
   const onDragOver = (e: React.DragEvent) => {
@@ -258,11 +183,7 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
     e.preventDefault();
     const file = e.dataTransfer.files?.[0];
     if (file) {
-      if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
-        setFileError(locale === 'en' ? 'Unsupported file format' : 'Format non supporté');
-        return;
-      }
-      processMediaFile(file);
+      void processMediaFile(file);
     }
   };
 
@@ -375,7 +296,7 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
                  onClick={() => fileInputRef.current?.click()}
                  className="border-2 border-dashed border-[#4B3027] rounded-xl p-8 flex flex-col items-center justify-center bg-white text-[#4B3027]/80 hover:bg-cream-alt transition-colors cursor-pointer"
                >
-                 <input type="file" ref={fileInputRef} onChange={handleFileChange} accept="image/png, image/jpeg, video/mp4" className="hidden" />
+                 <input type="file" ref={fileInputRef} onChange={handleFileChange} accept={GIG_MEDIA_ACCEPT} className="hidden" />
                  {aiGenerating ? (
                     <div className="flex flex-col items-center">
                        <span className="w-8 h-8 border-4 border-gold border-t-transparent rounded-full animate-spin mb-3"></span>
@@ -388,7 +309,7 @@ export const CreateGigModal = ({ onClose, onGigCreated, existingGig }: { onClose
                         <FileVideo size={28} />
                      </div>
                      <p className="text-sm font-bold">{locale === 'en' ? 'Click to upload or drag & drop' : 'Cliquez pour télécharger ou glisser-déposer'}</p>
-                     <p className="text-xs mt-1 font-medium opacity-70">.JPG, .PNG, .MP4 (Max 2MB)</p>
+                     <p className="text-xs mt-1 font-medium opacity-70">.JPG, .PNG, .WEBP (Max 5MB) • .MP4, .WEBM, .MOV (Max 8MB)</p>
                     </>
                  )}
                </div>

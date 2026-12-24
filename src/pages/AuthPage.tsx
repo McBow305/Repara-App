@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { HoneypotField, useSpamGuard } from '../utils/spamProtection';
+import { prepareValidatedDataUri, CLIENT_UPLOAD_POLICIES } from '../utils/fileUpload';
 import { usePageSeo } from '../utils/seo';
 import {
   DirectionalSlide,
@@ -440,39 +441,34 @@ export const AuthPage = () => {
     }
   };
 
-  const handleDocumentSelection = (
+  const handleDocumentSelection = async (
     field: 'documentUrl' | 'ceoIdFront' | 'ceoIdBack',
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const allowedImages = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
-    const allowedDocs = [...allowedImages, 'application/pdf'];
-    const allowed = field === 'documentUrl' ? allowedDocs : allowedImages;
-    if (!allowed.includes(file.type)) {
+    setError('');
+    try {
+      const purpose = field === 'documentUrl' ? 'business_doc' : 'kyc_id';
+      const prepared = await prepareValidatedDataUri(file, purpose, {
+        fileName: file.name,
+        locale: locale as 'en' | 'fr',
+      });
+      setFormData((prev) => ({ ...prev, [field]: prepared.dataUri }));
+    } catch (err: any) {
       setError(
-        locale === 'en'
-          ? field === 'documentUrl'
-            ? 'Only JPG, PNG, WebP, or PDF documents are permitted.'
-            : 'Only JPG, PNG, or WebP ID photos are permitted.'
-          : field === 'documentUrl'
-          ? 'Seuls les fichiers JPG, PNG, WebP ou PDF sont autorisés.'
-          : 'Seules les photos JPG, PNG ou WebP sont autorisées.'
+        err?.message ||
+          (locale === 'en'
+            ? field === 'documentUrl'
+              ? 'Only JPG, PNG, WebP, or PDF documents under 3MB are permitted.'
+              : 'Only JPG, PNG, or WebP ID photos under 3MB are permitted.'
+            : field === 'documentUrl'
+            ? 'Seuls les fichiers JPG, PNG, WebP ou PDF (max 3 Mo) sont autorisés.'
+            : 'Seules les photos JPG, PNG ou WebP (max 3 Mo) sont autorisées.')
       );
+    } finally {
       e.target.value = '';
-      return;
     }
-    if (file.size > 3 * 1024 * 1024) {
-      setError(locale === 'en' ? 'File must be under 3MB' : 'Fichier inférieur à 3 Mo requis');
-      e.target.value = '';
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || '');
-      setFormData((prev) => ({ ...prev, [field]: res }));
-    };
-    reader.readAsDataURL(file);
   };
 
   return (
@@ -987,9 +983,9 @@ export const AuthPage = () => {
                       >
                         <input
                           type="file"
-                          accept="image/*,.pdf"
+                          accept={CLIENT_UPLOAD_POLICIES.business_doc.acceptAttr}
                           className="hidden"
-                          onChange={(e) => handleDocumentSelection('documentUrl', e)}
+                          onChange={(e) => void handleDocumentSelection('documentUrl', e)}
                         />
                         {formData.documentUrl ? (
                           <span className="text-green-400 font-bold flex items-center gap-2">
@@ -998,7 +994,7 @@ export const AuthPage = () => {
                         ) : (
                           <>
                             <Upload size={20} className="text-cream/50 mb-2" />
-                            <span className="text-sm text-cream/70">Upload Registration Doc</span>
+                            <span className="text-sm text-cream/70">Upload Registration Doc (Max 3MB)</span>
                           </>
                         )}
                       </label>
@@ -1021,9 +1017,9 @@ export const AuthPage = () => {
                       >
                         <input
                           type="file"
-                          accept="image/*"
+                          accept={CLIENT_UPLOAD_POLICIES.kyc_id.acceptAttr}
                           className="hidden"
-                          onChange={(e) => handleDocumentSelection('ceoIdFront', e)}
+                          onChange={(e) => void handleDocumentSelection('ceoIdFront', e)}
                         />
                         {formData.ceoIdFront ? (
                           <span className="text-green-400 font-bold flex items-center gap-2 text-xs">
@@ -1045,9 +1041,9 @@ export const AuthPage = () => {
                       >
                         <input
                           type="file"
-                          accept="image/*"
+                          accept={CLIENT_UPLOAD_POLICIES.kyc_id.acceptAttr}
                           className="hidden"
-                          onChange={(e) => handleDocumentSelection('ceoIdBack', e)}
+                          onChange={(e) => void handleDocumentSelection('ceoIdBack', e)}
                         />
                         {formData.ceoIdBack ? (
                           <span className="text-green-400 font-bold flex items-center gap-2 text-xs">

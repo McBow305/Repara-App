@@ -26,6 +26,7 @@ import { GoldenTick, GoldenTickBadge } from './GoldenTick';
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
 import { motion, AnimatePresence } from 'motion/react';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
+import { uploadValidatedFile, CLIENT_UPLOAD_POLICIES } from '../utils/fileUpload';
 
 const ALL_CAMEROON_LOCATIONS = CAMEROON_REGIONS.flatMap(region => {
   const items: { display: string; search: string; region: string; town: string; isCapital?: boolean; isRegionHeader?: boolean }[] = [];
@@ -162,59 +163,27 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
     setFormData(prev => ({ ...prev, profilePic: defaultPic }));
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(file.type)) {
-        setFileError(
-          locale === 'en'
-            ? 'Only JPG, PNG, or WebP images are permitted.'
-            : 'Seules les images JPG, PNG ou WebP sont autorisées.'
-        );
-        e.target.value = '';
-        return;
-      }
-      if (file.size > 5 * 1024 * 1024) { 
-        setFileError(locale === 'en' ? 'File too large (Max 5MB)' : 'Fichier trop volumineux (Max 5MB)');
-        e.target.value = '';
-        return;
-      }
-      setFileError('');
-      
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const MAX_SIZE = 300;
-          let width = img.width;
-          let height = img.height;
-
-          if (width > height) {
-            if (width > MAX_SIZE) {
-              height = Math.round(height * (MAX_SIZE / width));
-              width = MAX_SIZE;
-            }
-          } else {
-            if (height > MAX_SIZE) {
-              width = Math.round(width * (MAX_SIZE / height));
-              height = MAX_SIZE;
-            }
-          }
-
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, 0, 0, width, height);
-
-          // Compress to lightweight WebP (~15KB) with JPEG fallback
-          const webpString = canvas.toDataURL('image/webp', 0.80);
-          const base64String = webpString.startsWith('data:image/webp') ? webpString : canvas.toDataURL('image/jpeg', 0.75);
-          setFormData(prev => ({ ...prev, profilePic: base64String }));
-        };
-        img.src = reader.result as string;
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    setFileError('');
+    setLoading(true);
+    try {
+      const uploaded = await uploadValidatedFile(file, 'avatar', {
+        fileName: file.name,
+        locale: locale as 'en' | 'fr',
+      });
+      setFormData(prev => ({ ...prev, profilePic: uploaded.url }));
+    } catch (err: any) {
+      setFileError(
+        err?.message ||
+          (locale === 'en'
+            ? 'Only JPG, PNG, or WebP images under 2MB are permitted.'
+            : 'Seules les images JPG, PNG ou WebP (max 2 Mo) sont autorisées.')
+      );
+    } finally {
+      setLoading(false);
+      e.target.value = '';
     }
   };
 
@@ -373,7 +342,7 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
                 type="file" 
                 ref={fileInputRef} 
                 onChange={handleFileChange} 
-                accept="image/png, image/jpeg, image/webp" 
+                accept={CLIENT_UPLOAD_POLICIES.avatar.acceptAttr} 
                 className="hidden" 
               />
               <div 
@@ -400,7 +369,7 @@ export const ProfileModal = ({ onClose }: ProfileModalProps) => {
                   {isBusiness ? (locale === 'en' ? 'Company Logo' : 'Logo de l\'entreprise') : (locale === 'en' ? 'Profile Photo' : 'Photo de profil')}
                 </p>
                 <p className="text-xs text-coffee/60 mb-2">
-                  {locale === 'en' ? 'Upload JPG or PNG. Auto-compressed for rapid loading.' : 'Formats JPG ou PNG. Optimisé pour un chargement rapide.'}
+                  {locale === 'en' ? 'JPG, PNG or WebP (Max 2MB). Resaved for safety & speed.' : 'JPG, PNG ou WebP (Max 2 Mo). Réencodé pour la sécurité.'}
                 </p>
                 <div className="flex flex-wrap gap-2 justify-center sm:justify-start">
                   <button 

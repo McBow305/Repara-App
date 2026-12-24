@@ -1194,11 +1194,23 @@ export const AdminDashboard = () => {
                       <h4 className="text-xs font-bold text-cream/60 mb-2">Business License / Document</h4>
                       <div className="h-40 bg-white/5 rounded-xl border border-cream/10 overflow-hidden flex items-center justify-center p-2">
                         {safeMediaSrc(inspectUser.documentUrl) ? (
-                          safeMediaSrc(inspectUser.documentUrl).startsWith('data:application/pdf') ? (
-                            <span className="text-xs text-gold font-semibold">PDF Document Attached</span>
-                          ) : (
-                            <img src={safeMediaSrc(inspectUser.documentUrl)} alt="Document" className="max-h-full object-contain" />
-                          )
+                          (() => {
+                            const docSrc = safeMediaSrc(inspectUser.documentUrl);
+                            const isPdf =
+                              docSrc.startsWith('data:application/pdf') ||
+                              /\.pdf(\?|$)/i.test(docSrc);
+                            return isPdf ? (
+                              <a
+                                href={docSrc}
+                                download="business-document.pdf"
+                                className="text-xs text-gold font-semibold underline hover:text-cream transition-colors"
+                              >
+                                PDF Document Attached (Download)
+                              </a>
+                            ) : (
+                              <img src={docSrc} alt="Document" className="max-h-full object-contain" />
+                            );
+                          })()
                         ) : (
                           <span className="text-xs text-cream/40">No document uploaded</span>
                         )}

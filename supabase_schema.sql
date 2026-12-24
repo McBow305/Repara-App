@@ -752,3 +752,64 @@ ON CONFLICT (id) DO UPDATE SET
     email = COALESCE(NULLIF(EXCLUDED.email, ''), public.username_index.email),
     uid = EXCLUDED.uid;
 
+-- =============================================================================
+-- 9. EXTERNAL FILE STORAGE BUCKETS & RLS POLICIES
+-- =============================================================================
+-- Public bucket for resaved avatars & gig media (random UUID filenames only)
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+    'repara-media',
+    'repara-media',
+    true,
+    8388608,
+    ARRAY['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm', 'video/quicktime']
+)
+ON CONFLICT (id) DO UPDATE SET
+    public = true,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+-- Private bucket for KYC documents, national IDs, and 5s selfie videos
+-- Accessed strictly through server-issued short-lived signed URLs after auth/ownership check
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+    'repara-kyc',
+    'repara-kyc',
+    false,
+    5242880,
+    ARRAY['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'video/mp4', 'video/webm', 'video/quicktime']
+)
+ON CONFLICT (id) DO UPDATE SET
+    public = false,
+    file_size_limit = EXCLUDED.file_size_limit,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+DROP POLICY IF EXISTS "Public read repara-media" ON storage.objects;
+CREATE POLICY "Public read repara-media"
+    ON storage.objects FOR SELECT
+    USING (bucket_id = 'repara-media');
+
+DROP POLICY IF EXISTS "Service manages repara-media" ON storage.objects;
+CREATE POLICY "Service manages repara-media"
+    ON storage.objects FOR ALL
+    USING (bucket_id = 'repara-media' AND auth.role() = 'service_role')
+    WITH CHECK (bucket_id = 'repara-media' AND auth.role() = 'service_role');
+
+DROP POLICY IF EXISTS "Private access repara-kyc" ON storage.objects;
+CREATE POLICY "Private access repara-kyc"
+    ON storage.objects FOR SELECT
+    USING (
+        bucket_id = 'repara-kyc'
+        AND (
+            auth.role() = 'service_role'
+            OR auth.uid()::text = (storage.foldername(name))[1]
+        )
+    );
+
+DROP POLICY IF EXISTS "Service manages repara-kyc" ON storage.objects;
+CREATE POLICY "Service manages repara-kyc"
+    ON storage.objects FOR ALL
+    USING (bucket_id = 'repara-kyc' AND auth.role() = 'service_role')
+    WITH CHECK (bucket_id = 'repara-kyc' AND auth.role() = 'service_role');
+
+

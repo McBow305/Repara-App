@@ -262,6 +262,23 @@ export function compressionMiddleware(): express.RequestHandler {
 export function staticAssetHeadersMiddleware(): express.RequestHandler {
   return (req, res, next) => {
     const p = req.path.toLowerCase();
+    const isProd = process.env.NODE_ENV === 'production';
+
+    // Never aggressively cache Vite dev-server module graphs or pre-bundled deps
+    // (caching chunk-*.js as immutable causes mismatched React copies on restart).
+    const isViteDevModule =
+      p.startsWith('/node_modules/') ||
+      p.startsWith('/@vite/') ||
+      p.startsWith('/@fs/') ||
+      p.startsWith('/@id/') ||
+      p.startsWith('/@react-refresh') ||
+      p.startsWith('/src/');
+
+    if (isViteDevModule || (!isProd && /\.(m?js|ts|tsx|jsx|css)$/i.test(p))) {
+      res.setHeader('Cache-Control', 'no-store, must-revalidate');
+      return next();
+    }
+
     const isImmutableAsset =
       p.startsWith('/assets/') ||
       p.startsWith('/fonts/') ||
