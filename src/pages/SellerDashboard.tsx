@@ -82,7 +82,7 @@ export const SellerDashboard = () => {
       ]);
       const ownGigs = gRes.items.filter(x => x.sellerId === user.id);
       setGigs(applySavedGigOrder(ownGigs));
-      setOrders(oRes.items.filter(x => x.sellerId === user.id).reverse());
+      setOrders(oRes.items.filter(x => x.sellerId === user.id));
       setOrdersPage(1);
       setOrdersHasMore(oRes.hasMore);
       setStats(s);
@@ -107,10 +107,52 @@ export const SellerDashboard = () => {
   }, [fetchData]);
 
   useEffect(() => {
+    if (!user) return;
+    const mergeSellerOrder = (incoming: any) => {
+      if (!incoming || typeof incoming.id !== 'string') return;
+      if (incoming.sellerId && incoming.sellerId !== user.id) return;
+      setOrders((prev) => {
+        const idx = prev.findIndex((o) => o.id === incoming.id);
+        if (idx === -1) {
+          if (incoming.sellerId !== user.id) return prev;
+          return [incoming, ...prev];
+        }
+        const existing = prev[idx];
+        const next = [...prev];
+        next[idx] = {
+          ...existing,
+          ...incoming,
+          gigTitleEn: incoming.gigTitleEn || existing.gigTitleEn,
+          gigTitleFr: incoming.gigTitleFr || existing.gigTitleFr,
+          gigMediaUrl: incoming.gigMediaUrl || existing.gigMediaUrl,
+        };
+        return next;
+      });
+    };
+
+    const unsubscribe = backend.subscribeToOrderUpdates(
+      ({ order }) => mergeSellerOrder(order),
+      () => {
+        void fetchData();
+      }
+    );
+
+    const onLocalOrderUpdate = (e: Event) => {
+      mergeSellerOrder((e as CustomEvent).detail);
+    };
+    window.addEventListener('repara_orders_updated', onLocalOrderUpdate);
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener('repara_orders_updated', onLocalOrderUpdate);
+    };
+  }, [user, fetchData]);
+
+  useEffect(() => {
     if (!user || !isVisible) return;
     const interval = setInterval(async () => {
       const oRes = await backend.getOrdersPage(user.id, 1, 25);
-      const filtered = oRes.items.filter(x => x.sellerId === user.id).reverse();
+      const filtered = oRes.items.filter(x => x.sellerId === user.id);
       setOrders(filtered);
     }, 30000);
     return () => clearInterval(interval);
@@ -811,24 +853,45 @@ export const SellerDashboard = () => {
                      </div>
                    </div>
                    <div className="flex w-full md:w-auto gap-3">
+                      {order.status === 'pending' && (
+                        <motion.button
+                          whileHover={{ scale: 1.05 }}
+                          whileTap={{ scale: 0.95 }}
+                          onClick={async () => {
+                            const prevOrders = orders;
+                            setOrders(orders.map(o => o.id === order.id ? { ...o, status: 'ongoing', acceptedAt: new Date().toISOString() } : o));
+                            try {
+                              const updated = await backend.updateOrderStatus(order.id, { status: 'ongoing' });
+                              setOrders(prev => prev.map(o => o.id === order.id ? { ...o, ...updated } : o));
+                            } catch {
+                              setOrders(prevOrders);
+                            }
+                          }}
+                          className="flex-1 md:flex-none bg-coffee text-cream hover:bg-espresso px-5 py-2 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+                        >
+                          <CheckCircle size={16} strokeWidth={2.5} />
+                          {locale === 'en' ? 'Accept' : 'Accepter'}
+                        </motion.button>
+                      )}
                       {order.status === 'ongoing' || order.status === 'pending' ? (
                         <motion.button 
                           whileHover={{ scale: 1.05 }}
                           whileTap={{ scale: 0.95 }}
                           onClick={async () => {
                             const prevOrders = orders;
-                            setOrders(orders.map(o => o.id === order.id ? { ...o, status: 'delivered' } : o));
+                            setOrders(orders.map(o => o.id === order.id ? { ...o, status: 'delivered', deliveredAt: new Date().toISOString() } : o));
                             setRatingOrderId(order.id);
                             setRatingModalOpen(true);
                             try {
-                              await backend.updateOrderStatus(order.id, { status: 'delivered' });
+                              const updated = await backend.updateOrderStatus(order.id, { status: 'delivered' });
+                              setOrders(prev => prev.map(o => o.id === order.id ? { ...o, ...updated } : o));
                             } catch {
                               setOrders(prevOrders);
                               setRatingModalOpen(false);
                               setRatingOrderId(null);
                             }
                           }}
-                          className="flex-1 md:flex-none bg-gold text-coffee hover:bg-gold/80 px-6 py-2 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 shadow-sm"
+                          className="flex-1 md:flex-none bg-gold text-coffee hover:bg-gold/80 px-6 py-2 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                         >
                           <CheckCircle size={16} strokeWidth={2.5} /> 
                           {locale === 'en' ? 'Deliver' : 'Livrer'}

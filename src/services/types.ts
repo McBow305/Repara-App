@@ -89,7 +89,10 @@ export interface Order {
   isBuyerConfirmed: boolean;
   expectedDeliveryTime: string;
   createdAt: string;
+  acceptedAt?: string;
+  deliveredAt?: string;
   completedAt?: string;
+  updatedAt?: string;
   price?: number;
   buyerName?: string;
   sellerName?: string;

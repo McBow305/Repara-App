@@ -926,6 +926,9 @@ export const backend = {
     }
     invalidateClientCache(`orders:${buyerId}`);
     invalidateClientCache(`orders:${sellerId}`);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('repara_orders_updated', { detail: json.order }));
+    }
     return json.order;
   },
 
@@ -946,12 +949,62 @@ export const backend = {
       method: 'POST',
       body: JSON.stringify({ orderId, status: update.status }),
     });
+    const json = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Failed to update order status.');
+      throw new Error(json.error || 'Failed to update order status.');
     }
     invalidateClientCache('orders:');
-    return { id: orderId, ...update } as Order;
+    const authoritativeOrder: Order = (json && json.order) || ({ id: orderId, ...update } as Order);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('repara_orders_updated', { detail: authoritativeOrder }));
+    }
+    return authoritativeOrder;
+  },
+
+  subscribeToOrderUpdates: (
+    onEvent: (event: { type: 'order:created' | 'order:updated'; order: Partial<Order> & { id: string } }) => void,
+    onReconnect?: () => void
+  ): (() => void) => {
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      return () => {};
+    }
+
+    const es = new EventSource('/api/orders/stream', { withCredentials: true });
+    let hasConnectedOnce = false;
+
+    const handlePayload = (type: 'order:created' | 'order:updated') => (e: Event) => {
+      try {
+        const msg = JSON.parse((e as MessageEvent).data || '{}');
+        if (msg?.order && typeof msg.order.id === 'string') {
+          invalidateClientCache('orders:');
+          onEvent({ type, order: msg.order });
+        }
+      } catch {
+        // ignore malformed event frames
+      }
+    };
+
+    const onReady = () => {
+      if (hasConnectedOnce && onReconnect) {
+        invalidateClientCache('orders:');
+        onReconnect();
+      }
+      hasConnectedOnce = true;
+    };
+
+    const onCreated = handlePayload('order:created');
+    const onUpdated = handlePayload('order:updated');
+
+    es.addEventListener('ready', onReady);
+    es.addEventListener('order:created', onCreated);
+    es.addEventListener('order:updated', onUpdated);
+
+    return () => {
+      es.removeEventListener('ready', onReady);
+      es.removeEventListener('order:created', onCreated);
+      es.removeEventListener('order:updated', onUpdated);
+      es.close();
+    };
   },
 
   getOrdersPage: async (

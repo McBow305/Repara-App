@@ -205,7 +205,10 @@ CREATE TABLE public.orders (
     package_name_fr TEXT DEFAULT 'Service Standard',
     delivery_days INTEGER DEFAULT 3,
     created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW()),
-    completed_at TIMESTAMPTZ
+    accepted_at TIMESTAMPTZ,
+    delivered_at TIMESTAMPTZ,
+    completed_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc', NOW())
 );
 
 -- Table: messages (chat between buyers and artisans)
@@ -411,6 +414,7 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 
 -- Prevent direct anon/authenticated reads of PII & KYC columns (email, phone, company_phone, registration_number, document_url, id_images, selfie_video, suspension_reason, team_members)
 REVOKE ALL ON TABLE public.profiles FROM anon, authenticated;
+GRANT ALL PRIVILEGES ON TABLE public.profiles TO service_role;
 GRANT SELECT (
     id, username, company_name, role, is_verified, verification_label,
     profile_pic, bio, skills, is_suspended, preferred_language,
@@ -418,6 +422,7 @@ GRANT SELECT (
 ) ON TABLE public.profiles TO anon, authenticated;
 
 REVOKE ALL ON TABLE public.username_index FROM anon;
+GRANT ALL PRIVILEGES ON TABLE public.username_index TO service_role;
 GRANT SELECT ON TABLE public.username_index TO authenticated, service_role;
 GRANT SELECT ON TABLE public.gigs TO anon, authenticated;
 GRANT SELECT ON TABLE public.reviews TO anon, authenticated;
@@ -430,9 +435,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.messages TO authenticated, 
 GRANT INSERT ON TABLE public.reviews TO authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.notifications TO authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.shared_folders TO authenticated, service_role;
-GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
-GRANT ALL ON ALL ROUTINES IN SCHEMA public TO authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
+GRANT ALL PRIVILEGES ON ALL ROUTINES IN SCHEMA public TO authenticated, service_role;
 
 -- 8. AUTOMATIC AUTH USER TRIGGER
 -- Safe trigger that handles all cases and never aborts auth creation

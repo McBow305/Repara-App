@@ -32,6 +32,7 @@ import {
   needsBilingualTranslation,
   TranslationConfigError,
 } from './server/gigTranslation.ts';
+import { subscribeOrderEvents, emitOrderEvent } from './server/orderEvents.ts';
 import {
   UPLOAD_POLICIES,
   isValidUploadPurpose,
@@ -1070,8 +1071,8 @@ async function purgeDemoAccountsAndGigs() {
       }
     }
 
-    // 2. Purge demo accounts & gigs from Supabase if connected
-    if (supabaseServer) {
+    // 2. Purge demo accounts & gigs from Supabase if connected with service_role key
+    if (supabaseServer && SUPABASE_IS_SERVICE_ROLE) {
       await ensureServiceAuth();
       const demoUserIdsArr = Array.from(DEMO_USER_IDS);
       const demoGigIdsArr = Array.from(DEMO_GIG_IDS);
@@ -1163,6 +1164,13 @@ async function syncProfileToSupabase(
   if (!supabaseServer) {
     return { synced: false, error: 'Supabase not configured' };
   }
+  if (!SUPABASE_IS_SERVICE_ROLE) {
+    logSupabaseServiceKeyNoticeOnce();
+    return { synced: false, error: 'SUPABASE_SERVICE_ROLE_KEY not configured (anon key cannot upsert profiles)' };
+  }
+  if (supabaseProfileWriteDenied) {
+    return { synced: false, error: 'permission denied for table profiles' };
+  }
   const userId = String(rawProfile?.id || '').trim();
   if (!userId || isDemoAccount({ id: userId, email: rawProfile?.email })) {
     return { synced: false };
@@ -1177,9 +1185,16 @@ async function syncProfileToSupabase(
       .upsert(payload, { onConflict: 'id' });
 
     if (profErr) {
-      console.warn(
-        `[Supabase Sync] Failed to upsert profile (${userId}): ${profErr.message}. Verify SUPABASE_SERVICE_ROLE_KEY is configured and supabase_schema.sql has been run.`
-      );
+      if (isPermissionDeniedError(profErr)) {
+        supabaseProfileWriteDenied = true;
+        console.warn(
+          `[Supabase Sync] Permission denied on public.profiles (${profErr.message}). Re-run supabase_schema.sql in Supabase SQL Editor and confirm SUPABASE_SERVICE_ROLE_KEY is the service_role secret key.`
+        );
+      } else {
+        console.warn(
+          `[Supabase Sync] Failed to upsert profile (${userId}): ${profErr.message}. Verify SUPABASE_SERVICE_ROLE_KEY is configured and supabase_schema.sql has been run.`
+        );
+      }
       return { synced: false, error: profErr.message };
     }
 
@@ -1330,15 +1345,56 @@ function normalizeSupabaseUrl(rawUrl?: string): string {
   return url;
 }
 
+const PUBLIC_PROFILE_COLUMNS =
+  'id, username, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
+const FULL_PROFILE_COLUMNS =
+  'id, username, email, phone, company_name, company_phone, hq_location, registration_number, document_url, website_url, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, team_members, buyer_data, seller_data, created_at, updated_at';
+
+function isSupabaseServiceRoleKey(key: string): boolean {
+  const trimmed = (key || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('sb_secret_')) return true;
+  if (trimmed.startsWith('sb_publishable_')) return false;
+  const parts = trimmed.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      return payload?.role === 'service_role';
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isPermissionDeniedError(err: any): boolean {
+  if (!err) return false;
+  return err.code === '42501' || /permission denied/i.test(String(err.message || ''));
+}
+
 const SUPABASE_URL = normalizeSupabaseUrl(
   process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
 );
+const SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
 const SUPABASE_KEY = (
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  SUPABASE_SERVICE_KEY ||
   process.env.SUPABASE_ANON_KEY ||
   process.env.VITE_SUPABASE_ANON_KEY ||
   ''
 ).trim();
+const SUPABASE_IS_SERVICE_ROLE = isSupabaseServiceRoleKey(SUPABASE_KEY);
+
+let supabaseServiceKeyNoticeLogged = false;
+let supabaseProfileWriteDenied = false;
+let supabaseProfileReadDenied = false;
+
+function logSupabaseServiceKeyNoticeOnce() {
+  if (supabaseServiceKeyNoticeLogged) return;
+  supabaseServiceKeyNoticeLogged = true;
+  console.warn(
+    '[Supabase Sync] SUPABASE_SERVICE_ROLE_KEY is missing or is an anon/publishable key. Server writes and private profile queries will stay in local storage until a valid service_role secret key is configured.'
+  );
+}
 
 const pooledFetch = createPooledFetch();
 
@@ -1471,10 +1527,30 @@ export const requireAdmin: express.RequestHandler = async (req, res, next) => {
   }
 };
 
+let resendRejectedKey: string | null = null;
+
+function getNormalizedResendApiKey(): string | null {
+  const raw = process.env.RESEND_API_KEY;
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^["']|["']$/g, '').trim();
+  if (!cleaned) return null;
+  // Ignore obvious placeholder values from .env.example
+  if (/^(your_|replace_|example|changeme|placeholder)/i.test(cleaned)) return null;
+  return cleaned;
+}
+
+function canSendResendEmail(): boolean {
+  const apiKey = getNormalizedResendApiKey();
+  return Boolean(apiKey && apiKey !== resendRejectedKey);
+}
+
 async function sendViaResend(to: string, subject: string, html: string) {
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = getNormalizedResendApiKey();
   if (!apiKey) {
-    return { success: true, mocked: true };
+    return { success: false, skipped: true, reason: 'missing_api_key' };
+  }
+  if (apiKey === resendRejectedKey) {
+    return { success: false, skipped: true, reason: 'invalid_api_key' };
   }
   const resend = new Resend(apiKey);
   const { data, error } = await resend.emails.send({
@@ -1483,7 +1559,21 @@ async function sendViaResend(to: string, subject: string, html: string) {
     subject,
     html,
   });
-  if (error) throw new Error(typeof error === 'string' ? error : JSON.stringify(error));
+  if (error) {
+    const errObj = typeof error === 'object' && error !== null ? (error as Record<string, any>) : null;
+    const statusCode = Number(errObj?.statusCode || errObj?.status || 0);
+    const errText = typeof error === 'string' ? error : JSON.stringify(error);
+    if (statusCode === 401 || /api key is invalid/i.test(errText)) {
+      if (resendRejectedKey !== apiKey) {
+        resendRejectedKey = apiKey;
+        console.info(
+          '[Email] Skipping Resend notifications: RESEND_API_KEY was rejected (401 invalid API key). Update RESEND_API_KEY with a valid Resend key to enable email notifications.'
+        );
+      }
+      return { success: false, skipped: true, reason: 'invalid_api_key' };
+    }
+    throw new Error(errText);
+  }
   return { success: true, data };
 }
 
@@ -1493,16 +1583,27 @@ async function findMergedProfileById(userId: string): Promise<any | null> {
   if (deletedSet.has(userId)) return null;
 
   let sbData: any = null;
-  if (supabaseServer) {
+  if (supabaseServer && !supabaseProfileReadDenied) {
     await ensureServiceAuth();
-    const { data } = await supabaseServer
-      .from('profiles')
-      .select(
-        'id, username, email, phone, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, company_name, company_phone, hq_location, registration_number, document_url, website_url, team_members, buyer_data, seller_data, created_at, updated_at'
-      )
+    const selectCols = SUPABASE_IS_SERVICE_ROLE ? FULL_PROFILE_COLUMNS : PUBLIC_PROFILE_COLUMNS;
+    const { data, error } = await (supabaseServer.from('profiles') as any)
+      .select(selectCols)
       .eq('id', userId)
       .maybeSingle();
-    sbData = data;
+    if (error && isPermissionDeniedError(error)) {
+      if (selectCols !== PUBLIC_PROFILE_COLUMNS) {
+        const retry = await (supabaseServer.from('profiles') as any)
+          .select(PUBLIC_PROFILE_COLUMNS)
+          .eq('id', userId)
+          .maybeSingle();
+        if (!retry.error) sbData = retry.data;
+        else if (isPermissionDeniedError(retry.error)) supabaseProfileReadDenied = true;
+      } else {
+        supabaseProfileReadDenied = true;
+      }
+    } else {
+      sbData = data;
+    }
   }
 
   if (DEMO_USER_IDS.has(userId)) return null;
@@ -1560,16 +1661,19 @@ async function findProfileByIdentifier(identifier: string): Promise<any | null> 
     }
   }
 
-  // Targeted parameterized query against Supabase (no full table scan!)
-  if (supabaseServer) {
+  // Targeted parameterized query against Supabase (requires service_role for email/phone lookup)
+  if (supabaseServer && SUPABASE_IS_SERVICE_ROLE && !supabaseProfileReadDenied) {
     await ensureServiceAuth();
     const safeLike = identifier.trim().replace(/[^a-zA-Z0-9@._+\-\s]/g, '').slice(0, 128);
     if (safeLike) {
-      const { data } = await supabaseServer
+      const { data, error } = await supabaseServer
         .from('profiles')
         .select('id, username, email, phone, company_name, company_phone, role')
         .or(`username.ilike.${safeLike},company_name.ilike.${safeLike},email.ilike.${safeLike},phone.eq.${safeLike}`)
         .limit(5);
+      if (error && isPermissionDeniedError(error)) {
+        supabaseProfileReadDenied = true;
+      }
       const matched = (data || []).find(matchesProfile);
       if (matched) {
         return findMergedProfileById(matched.id);
@@ -1664,7 +1768,9 @@ function validateEnvironmentOnStartup() {
   const missingServerVars: string[] = [];
   if (!process.env.GEMINI_API_KEY?.trim()) missingServerVars.push('GEMINI_API_KEY');
   if (!SUPABASE_URL) missingServerVars.push('SUPABASE_URL');
-  if (!SUPABASE_KEY) missingServerVars.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (!SUPABASE_KEY || !SUPABASE_IS_SERVICE_ROLE) {
+    missingServerVars.push('SUPABASE_SERVICE_ROLE_KEY');
+  }
   if (!getAdminEnvPasscode()) missingServerVars.push('ADMIN_PASSCODE');
   if (!process.env.WEBHOOK_SECRET?.trim()) missingServerVars.push('WEBHOOK_SECRET');
 
@@ -2833,10 +2939,10 @@ async function startServer() {
         html = `<h2>Your order has been completed!</h2><p><b>${buyerName}</b> confirmed the delivery and completed the order.</p>`;
       }
 
-      if (toEmail) {
+      if (toEmail && canSendResendEmail()) {
         backgroundQueue.enqueue('order-notify-email', () => sendViaResend(toEmail, subject, html));
       }
-      res.json({ success: true, queued: Boolean(toEmail) });
+      res.json({ success: true, queued: Boolean(toEmail && canSendResendEmail()) });
     } catch {
       res.status(500).json({ error: 'Internal order notification error.' });
     }
@@ -2876,14 +2982,27 @@ async function startServer() {
           }
         }
 
-        if (supabaseServer) {
+        if (supabaseServer && !supabaseProfileReadDenied) {
           await ensureServiceAuth();
-          const columns = viewer.isAdmin
-            ? 'id, username, email, phone, company_name, company_phone, hq_location, registration_number, document_url, website_url, role, is_verified, verification_label, profile_pic, bio, skills, id_images, selfie_video, is_suspended, suspension_reason, preferred_language, team_members, buyer_data, seller_data, created_at, updated_at'
-            : 'id, username, email, company_name, hq_location, website_url, role, is_verified, verification_label, profile_pic, bio, skills, is_suspended, preferred_language, buyer_data, seller_data, created_at, updated_at';
+          const useFullCols = viewer.isAdmin && SUPABASE_IS_SERVICE_ROLE;
+          const columns = useFullCols ? FULL_PROFILE_COLUMNS : PUBLIC_PROFILE_COLUMNS;
 
-          const { data, error } = await (supabaseServer.from('profiles') as any).select(columns);
-          if (error) console.warn('Supabase /api/users query warning:', error.message);
+          let { data, error } = await (supabaseServer.from('profiles') as any).select(columns);
+          if (error && isPermissionDeniedError(error)) {
+            if (columns !== PUBLIC_PROFILE_COLUMNS) {
+              const retry = await (supabaseServer.from('profiles') as any).select(PUBLIC_PROFILE_COLUMNS);
+              data = retry.data;
+              error = retry.error;
+            }
+            if (error && isPermissionDeniedError(error)) {
+              supabaseProfileReadDenied = true;
+              console.warn(
+                'Supabase /api/users query warning: permission denied for table profiles. Re-run supabase_schema.sql in Supabase SQL Editor and verify SUPABASE_SERVICE_ROLE_KEY.'
+              );
+            }
+          } else if (error) {
+            console.warn('Supabase /api/users query warning:', error.message);
+          }
 
           for (const u of data || []) {
             if (!u || !u.id || deletedSet.has(u.id) || isDemoAccount(u)) continue;
@@ -3628,6 +3747,15 @@ async function startServer() {
   // ==========================================
   // 18. ORDERS, MESSAGES, REVIEWS, NOTIFICATIONS & FOLDERS (ALL JOINED, ZERO N+1!)
   // ==========================================
+  // Real-time Server-Sent Events stream for order progress updates (scoped strictly to authenticated user)
+  app.get('/api/orders/stream', requireAuth, (req, res) => {
+    if (!req.uid) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    subscribeOrderEvents(req.uid, req, res);
+  });
+
   app.get('/api/orders/user/:userId', requireAuth, async (req, res) => {
     try {
       const userId = getRouteParam(req.params.userId);
@@ -3678,7 +3806,10 @@ async function startServer() {
             isBuyerConfirmed: Boolean(o.is_buyer_confirmed),
             expectedDeliveryTime: o.expected_delivery_time,
             createdAt: o.created_at,
+            acceptedAt: o.accepted_at,
+            deliveredAt: o.delivered_at,
             completedAt: o.completed_at,
+            updatedAt: o.updated_at,
             price: Number(o.price || gig?.price || 5000),
             buyerName: buyer?.username || buyer?.company_name || '',
             sellerName: seller?.username || seller?.company_name || '',
@@ -3806,19 +3937,33 @@ async function startServer() {
         req
       );
 
+      const profilesMap = getAllProfilesMap();
+      const buyerProfile = profilesMap.get(buyerId);
+      const sellerProfile = profilesMap.get(authoritativeSellerId);
+      const createdOrderPayload = {
+        id: orderId,
+        buyerId,
+        sellerId: authoritativeSellerId,
+        gigId,
+        status: 'pending',
+        isBuyerConfirmed: false,
+        expectedDeliveryTime: newOrder.expected_delivery_time,
+        createdAt,
+        updatedAt: createdAt,
+        price: authoritativePrice,
+        buyerName: buyerProfile?.username || buyerProfile?.company_name || '',
+        sellerName: sellerProfile?.username || sellerProfile?.company_name || '',
+        gigTitleEn: gig?.title_en || matchedPackageNameEn,
+        gigTitleFr: gig?.title_fr || matchedPackageNameFr,
+        gigMediaUrl: gig?.media_url || gig?.media?.[0]?.url || '',
+        gigPrice: Number(gig?.price || authoritativePrice),
+      };
+
+      emitOrderEvent([buyerId, authoritativeSellerId], 'order:created', createdOrderPayload);
+
       res.json({
         success: true,
-        order: {
-          id: orderId,
-          buyerId,
-          sellerId: authoritativeSellerId,
-          gigId,
-          status: 'pending',
-          isBuyerConfirmed: false,
-          expectedDeliveryTime: newOrder.expected_delivery_time,
-          createdAt,
-          price: authoritativePrice,
-        },
+        order: createdOrderPayload,
       });
     } catch {
       res.status(500).json({ error: 'Failed to process verified order.' });
@@ -3841,11 +3986,11 @@ async function startServer() {
         const { data } = await supabaseServer
           .from('orders')
           .select(
-            'id, buyer_id, seller_id, status, is_buyer_confirmed, completed_at, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
+            'id, buyer_id, seller_id, gig_id, status, is_buyer_confirmed, expected_delivery_time, price, package_name_en, package_name_fr, created_at, completed_at, buyer:profiles!orders_buyer_id_fkey(id, username, company_name, email), seller:profiles!orders_seller_id_fkey(id, username, company_name, email)'
           )
           .eq('id', orderId)
           .maybeSingle();
-        if (data) order = data;
+        if (data) order = { ...(order || {}), ...data };
       }
 
       if (!order) {
@@ -3871,24 +4016,41 @@ async function startServer() {
         }
       }
 
-      const updates: Record<string, any> = { status };
-      if (status === 'completed') {
-        updates.is_buyer_confirmed = true;
-        updates.completed_at = new Date().toISOString();
+      const nowIso = new Date().toISOString();
+      const localUpdates: Record<string, any> = { status, updated_at: nowIso };
+      const supabaseUpdates: Record<string, any> = { status };
+
+      if (status === 'ongoing') {
+        localUpdates.accepted_at = order.accepted_at || nowIso;
+      } else if (status === 'delivered') {
+        localUpdates.accepted_at = order.accepted_at || nowIso;
+        localUpdates.delivered_at = order.delivered_at || nowIso;
+      } else if (status === 'completed') {
+        localUpdates.accepted_at = order.accepted_at || nowIso;
+        localUpdates.delivered_at = order.delivered_at || nowIso;
+        localUpdates.is_buyer_confirmed = true;
+        localUpdates.completed_at = order.completed_at || nowIso;
+        supabaseUpdates.is_buyer_confirmed = true;
+        supabaseUpdates.completed_at = localUpdates.completed_at;
       }
 
-      ordersStore[orderId] = { ...order, ...updates };
+      const mergedOrder = { ...order, ...localUpdates };
+      const { buyer: _joinedBuyer, seller: _joinedSeller, ...persistableOrder } = mergedOrder;
+      ordersStore[orderId] = persistableOrder;
       writeJsonFile(ORDERS_FILE, ordersStore);
 
       if (supabaseServer) {
-        await supabaseServer.from('orders').update(updates).eq('id', orderId);
+        await supabaseServer.from('orders').update(supabaseUpdates).eq('id', orderId);
       }
 
       // Enqueue order notification emails on background queue so response is instant
       const profilesMap = getAllProfilesMap();
+      const gigsMap = new Map(Object.entries(getStoredGigs()));
       const buyer = order.buyer || profilesMap.get(order.buyer_id);
       const seller = order.seller || profilesMap.get(order.seller_id);
-      if (status === 'delivered' && buyer?.email) {
+      const gig = mergedOrder.gig_id ? gigsMap.get(mergedOrder.gig_id) : undefined;
+
+      if (status === 'delivered' && buyer?.email && canSendResendEmail()) {
         backgroundQueue.enqueue('order-delivered-email', () =>
           sendViaResend(
             buyer.email,
@@ -3896,7 +4058,7 @@ async function startServer() {
             `<h2>Order Delivered</h2><p>Specialist <b>${escapeHtml(seller?.username || 'Specialist')}</b> marked your order as delivered.</p>`
           )
         );
-      } else if (status === 'completed' && seller?.email) {
+      } else if (status === 'completed' && seller?.email && canSendResendEmail()) {
         backgroundQueue.enqueue('order-completed-email', () =>
           sendViaResend(
             seller.email,
@@ -3906,7 +4068,35 @@ async function startServer() {
         );
       }
 
-      res.json({ success: true });
+      const updatedOrderPayload = {
+        id: mergedOrder.id,
+        buyerId: mergedOrder.buyer_id,
+        sellerId: mergedOrder.seller_id,
+        gigId: mergedOrder.gig_id,
+        status: mergedOrder.status,
+        isBuyerConfirmed: Boolean(mergedOrder.is_buyer_confirmed),
+        expectedDeliveryTime: mergedOrder.expected_delivery_time,
+        createdAt: mergedOrder.created_at,
+        acceptedAt: mergedOrder.accepted_at,
+        deliveredAt: mergedOrder.delivered_at,
+        completedAt: mergedOrder.completed_at,
+        updatedAt: mergedOrder.updated_at,
+        price: Number(mergedOrder.price || gig?.price || 5000),
+        buyerName: buyer?.username || buyer?.company_name || '',
+        sellerName: seller?.username || seller?.company_name || '',
+        gigTitleEn: gig?.title_en || mergedOrder.package_name_en || '',
+        gigTitleFr: gig?.title_fr || mergedOrder.package_name_fr || '',
+        gigMediaUrl: gig?.media_url || gig?.media?.[0]?.url || '',
+        gigPrice: Number(gig?.price || mergedOrder.price || 5000),
+      };
+
+      emitOrderEvent(
+        [mergedOrder.buyer_id, mergedOrder.seller_id],
+        'order:updated',
+        updatedOrderPayload
+      );
+
+      res.json({ success: true, order: updatedOrderPayload });
     } catch {
       res.status(500).json({ error: 'Failed to update order status.' });
     }

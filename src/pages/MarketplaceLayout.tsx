@@ -117,20 +117,35 @@ export const MarketplaceLayout = () => {
       return;
     }
 
-    await backend.triggerNotification(
-      acceptingHireRequest.metadata.buyerId,
-      'system',
-      `Offer Accepted! ${hireDetails.name} will start on ${hireDetails.startDate}. Contact: ${hireDetails.phone}, Address: ${hireDetails.address}`,
-      `Offre acceptée! ${hireDetails.name} commencera le ${hireDetails.startDate}. Contact: ${hireDetails.phone}, Adresse: ${hireDetails.address}`,
-      undefined,
-      spamCheck.spamMeta
-    );
+    const targetOrderId = acceptingHireRequest.metadata.orderId;
+    try {
+      if (targetOrderId) {
+        await backend.updateOrderStatus(targetOrderId, { status: 'ongoing' });
+      }
 
-    await backend.deleteNotification(acceptingHireRequest.id);
-    setNotifications(prev => prev.filter(n => n.id !== acceptingHireRequest.id));
-    
-    setAcceptingHireRequest(null);
-    setHireDetails({ name: '', phone: '', address: '', startDate: '' });
+      await backend.triggerNotification(
+        acceptingHireRequest.metadata.buyerId,
+        'system',
+        `Offer Accepted! ${hireDetails.name} will start on ${hireDetails.startDate}. Contact: ${hireDetails.phone}, Address: ${hireDetails.address}`,
+        `Offre acceptée! ${hireDetails.name} commencera le ${hireDetails.startDate}. Contact: ${hireDetails.phone}, Adresse: ${hireDetails.address}`,
+        targetOrderId ? { orderId: targetOrderId } : undefined,
+        spamCheck.spamMeta
+      );
+
+      await backend.deleteNotification(acceptingHireRequest.id);
+      setNotifications(prev => prev.filter(n => n.id !== acceptingHireRequest.id));
+
+      setAcceptingHireRequest(null);
+      setHireDetails({ name: '', phone: '', address: '', startDate: '' });
+      setHireError('');
+    } catch (err: any) {
+      setHireError(
+        err?.message ||
+          (locale === 'en'
+            ? 'Could not accept this order right now. Please try again.'
+            : 'Impossible d’accepter cette commande pour le moment.')
+      );
+    }
   };
 
   const toggleDropdown = () => {

@@ -3,12 +3,19 @@ import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { backend } from '../services/backend';
 import { ServiceGig, User, Order } from '../services/types';
-import { MapPin, Star, Verified, CheckCircle, Clock, X, Settings } from 'lucide-react';
+import { MapPin, Star, Verified, CheckCircle, Clock, X, Settings, Navigation, LocateFixed } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { SmartDiagnoseSearch } from '../components/SmartDiagnoseSearch';
 import { GoldenTick, GoldenTickBadge } from '../components/GoldenTick';
 import { getLocalizedGig, needsServerTranslation, translateCategory } from '../services/gigTranslator';
 import { CAMEROON_REGIONS } from '../services/cameroonRegions';
+import {
+  formatApproxDistance,
+  getApproxDistanceKm,
+  resolveLocationCoords,
+  resolveNearestCityLabel,
+  type LatLng,
+} from '../utils/distance';
 import { useNavigate } from 'react-router-dom';
 import { useSpamGuard, HoneypotField } from '../utils/spamProtection';
 import { useDebouncedValue, usePageVisible } from '../utils/usePerformance';
@@ -38,12 +45,13 @@ interface GigCardProps {
   gig: ServiceGig;
   seller?: Partial<User>;
   locale: 'en' | 'fr';
+  distanceLabel?: string | null;
   isExpanded?: boolean;
   onExpand: (gigId: string) => void;
   onSelectSeller: (sellerId: string) => void;
 }
 
-const GigCard = React.memo(({ gig, seller, locale, isExpanded, onExpand, onSelectSeller }: GigCardProps) => {
+const GigCard = React.memo(({ gig, seller, locale, distanceLabel, isExpanded, onExpand, onSelectSeller }: GigCardProps) => {
   const localized = getLocalizedGig(gig, locale);
   const sellerName = seller?.username || seller?.companyName || 'Repara Pro';
   return (
@@ -106,7 +114,14 @@ const GigCard = React.memo(({ gig, seller, locale, isExpanded, onExpand, onSelec
           </div>
         </div>
 
-        <h4 className="font-medium text-coffee mb-2 line-clamp-2">{localized.title}</h4>
+        <h4 className="font-medium text-coffee mb-2 line-clamp-2">
+          {localized.title}
+          {distanceLabel && (
+            <span className="ml-1 text-coffee/65 font-normal text-sm tabular-nums whitespace-nowrap">
+              ({distanceLabel})
+            </span>
+          )}
+        </h4>
 
         <div className="mt-auto pt-4 border-t border-coffee/5 flex flex-col gap-3">
           <div className="flex items-center justify-between">
@@ -149,7 +164,11 @@ export const BuyerHome = () => {
   const [ratingModalOpen, setRatingModalOpen] = useState(false);
   const [ratingOrderId, setRatingOrderId] = useState<string | null>(null);
   
-  const [activityOrder, setActivityOrder] = useState<Order | null>(null);
+  const [activityOrderId, setActivityOrderId] = useState<string | null>(null);
+  const activeActivityOrder = useMemo(
+    () => (activityOrderId ? orders.find(o => o.id === activityOrderId) || null : null),
+    [orders, activityOrderId]
+  );
   
   const [selectedSellerId, setSelectedSellerId] = useState<string | null>(null);
   const [expandedGigId, setExpandedGigId] = useState<string | null>(null);
@@ -175,6 +194,86 @@ export const BuyerHome = () => {
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
   const [verifiedOnly, setVerifiedOnly] = useState(false);
+
+  // Verified-buyer-only approximate distance state
+  const isVerifiedBuyer = Boolean(
+    user && (user.isVerified || user.verificationLabel === 'verified')
+  );
+  const [buyerGpsCoords, setBuyerGpsCoords] = useState<LatLng | null>(null);
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [sortByNearest, setSortByNearest] = useState(false);
+
+  useEffect(() => {
+    if (!isVerifiedBuyer) {
+      setBuyerGpsCoords(null);
+      setGpsError(null);
+      setSortByNearest(false);
+    }
+  }, [isVerifiedBuyer]);
+
+  const buyerLocationRef = useMemo<LatLng | null>(() => {
+    if (!isVerifiedBuyer) return null;
+    if (buyerGpsCoords) return buyerGpsCoords;
+    return resolveLocationCoords(user?.hqLocation);
+  }, [isVerifiedBuyer, buyerGpsCoords, user?.hqLocation]);
+
+  const buyerReferenceLabel = useMemo<string | null>(() => {
+    if (!isVerifiedBuyer) return null;
+    if (buyerGpsCoords) {
+      return (
+        resolveNearestCityLabel(buyerGpsCoords) ||
+        (locale === 'en' ? 'Current GPS' : 'GPS actuel')
+      );
+    }
+    return resolveLocationCoords(user?.hqLocation)?.label || null;
+  }, [isVerifiedBuyer, buyerGpsCoords, user?.hqLocation, locale]);
+
+  const handleToggleGpsLocation = useCallback(() => {
+    if (!isVerifiedBuyer) return;
+    if (buyerGpsCoords) {
+      setBuyerGpsCoords(null);
+      setGpsError(null);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsError(
+        locale === 'en'
+          ? 'Location is not supported by this browser.'
+          : 'La géolocalisation n’est pas prise en charge par ce navigateur.'
+      );
+      return;
+    }
+    setLocatingGps(true);
+    setGpsError(null);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setBuyerGpsCoords({
+          lat: position.coords.latitude,
+          lng: position.coords.longitude,
+        });
+        setSortByNearest(true);
+        setLocatingGps(false);
+      },
+      (err) => {
+        setLocatingGps(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsError(
+            locale === 'en'
+              ? 'Location access denied. Using your saved profile area if set.'
+              : 'Accès à la position refusé. Utilisation de votre ville enregistrée.'
+          );
+        } else {
+          setGpsError(
+            locale === 'en'
+              ? 'Could not detect your location right now.'
+              : 'Impossible de détecter votre position pour le moment.'
+          );
+        }
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+    );
+  }, [isVerifiedBuyer, buyerGpsCoords, locale]);
   
   const [animatingGig, setAnimatingGig] = useState<ServiceGig | null>(null);
   const [animationTarget, setAnimationTarget] = useState({ x: 0, y: 0, w: 0, h: 0 });
@@ -190,6 +289,16 @@ export const BuyerHome = () => {
     return joinedSeller || usersById.get(sellerId);
   }, [user, usersById]);
 
+  const getGigDistanceInfo = useCallback(
+    (gig: ServiceGig): { km: number | null; label: string | null } => {
+      if (!isVerifiedBuyer || !buyerLocationRef) return { km: null, label: null };
+      const seller = getSellerInfo(gig.sellerId, gig.seller);
+      const km = getApproxDistanceKm(buyerLocationRef, seller?.hqLocation);
+      return { km, label: formatApproxDistance(km) };
+    },
+    [isVerifiedBuyer, buyerLocationRef, getSellerInfo]
+  );
+
   const fetchMarketplace = useCallback(async () => {
     try {
       const [gRes, uRes, oRes] = await Promise.all([
@@ -202,7 +311,7 @@ export const BuyerHome = () => {
       setGigsHasMore(gRes.hasMore);
       setUsers(uRes.items);
       if (oRes && user) {
-        setOrders(oRes.items.filter(x => x.buyerId === user.id).reverse());
+        setOrders(oRes.items.filter(x => x.buyerId === user.id));
       }
     } finally {
       setLoading(false);
@@ -252,6 +361,68 @@ export const BuyerHome = () => {
     };
   }, [gigs, locale]);
 
+  const mergeBuyerOrderUpdate = useCallback(
+    (incoming: Partial<Order> & { id: string }) => {
+      if (!user) return;
+      if (incoming.buyerId && incoming.buyerId !== user.id) return;
+      setOrders((prev) => {
+        const idx = prev.findIndex((o) => o.id === incoming.id);
+        if (idx === -1) {
+          if (incoming.buyerId !== user.id) return prev;
+          return [incoming as Order, ...prev];
+        }
+        const existing = prev[idx];
+        const next = [...prev];
+        next[idx] = {
+          ...existing,
+          ...incoming,
+          gigTitleEn: incoming.gigTitleEn || existing.gigTitleEn,
+          gigTitleFr: incoming.gigTitleFr || existing.gigTitleFr,
+          gigMediaUrl: incoming.gigMediaUrl || existing.gigMediaUrl,
+          acceptedAt: incoming.acceptedAt || existing.acceptedAt,
+          deliveredAt: incoming.deliveredAt || existing.deliveredAt,
+          completedAt: incoming.completedAt || existing.completedAt,
+        };
+        return next;
+      });
+    },
+    [user]
+  );
+
+  // Instant real-time order stage updates via Server-Sent Events + same-tab events
+  useEffect(() => {
+    if (!user) return;
+
+    const refreshOrders = async () => {
+      try {
+        const oRes = await backend.getOrdersPage(user.id, 1, 25);
+        setOrders(oRes.items.filter(x => x.buyerId === user.id));
+      } catch {
+        // ignore transient refresh failure
+      }
+    };
+
+    const unsubscribe = backend.subscribeToOrderUpdates(
+      ({ order }) => mergeBuyerOrderUpdate(order),
+      () => {
+        void refreshOrders();
+      }
+    );
+
+    const onLocalOrderUpdate = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail && typeof detail.id === 'string') {
+        mergeBuyerOrderUpdate(detail);
+      }
+    };
+
+    window.addEventListener('repara_orders_updated', onLocalOrderUpdate);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('repara_orders_updated', onLocalOrderUpdate);
+    };
+  }, [user, mergeBuyerOrderUpdate]);
+
   useEffect(() => {
     if (!isVisible) return;
     const interval = setInterval(async () => {
@@ -262,7 +433,7 @@ export const BuyerHome = () => {
         ]);
         setUsers(uRes.items);
         if (oRes && user) {
-          const filtered = oRes.items.filter(x => x.buyerId === user.id).reverse();
+          const filtered = oRes.items.filter(x => x.buyerId === user.id);
           setOrders(filtered);
         }
       } catch {
@@ -320,14 +491,16 @@ export const BuyerHome = () => {
     if (!completeOrderConfirm) return;
     const targetId = completeOrderConfirm;
     const prevOrders = orders;
+    const optimisticCompletedAt = new Date().toISOString();
     // Optimistic UI update before server responds
-    setOrders(prev => prev.map(o => o.id === targetId ? { ...o, status: 'completed', isBuyerConfirmed: true } : o));
+    setOrders(prev => prev.map(o => o.id === targetId ? { ...o, status: 'completed', isBuyerConfirmed: true, completedAt: optimisticCompletedAt } : o));
     setCompleteOrderConfirm(null);
     setRatingOrderId(targetId);
     setRatingModalOpen(true);
 
     try {
-      await backend.updateOrderStatus(targetId, { status: 'completed', isBuyerConfirmed: true });
+      const updated = await backend.updateOrderStatus(targetId, { status: 'completed', isBuyerConfirmed: true });
+      mergeBuyerOrderUpdate(updated);
     } catch {
       setOrders(prevOrders);
     }
@@ -491,6 +664,21 @@ export const BuyerHome = () => {
 
       return true;
     }).sort((a, b) => {
+      if (isVerifiedBuyer && buyerLocationRef && sortByNearest) {
+        const distA = getApproxDistanceKm(
+          buyerLocationRef,
+          getSellerInfo(a.sellerId, a.seller)?.hqLocation
+        );
+        const distB = getApproxDistanceKm(
+          buyerLocationRef,
+          getSellerInfo(b.sellerId, b.seller)?.hqLocation
+        );
+        const hasA = distA !== null;
+        const hasB = distB !== null;
+        if (hasA && hasB && Math.abs(distA - distB) > 0.5) return distA - distB;
+        if (hasA && !hasB) return -1;
+        if (!hasA && hasB) return 1;
+      }
       const sellerA = getSellerInfo(a.sellerId, a.seller);
       const sellerB = getSellerInfo(b.sellerId, b.seller);
       const isVerifiedA = Boolean(sellerA?.isVerified || sellerA?.verificationLabel === 'verified');
@@ -499,7 +687,18 @@ export const BuyerHome = () => {
       if (!isVerifiedA && isVerifiedB) return 1;
       return 0;
     });
-  }, [gigs, getSellerInfo, verifiedOnly, selectedCategories, selectedRegion, debouncedSearchQuery, searchCategory]);
+  }, [
+    gigs,
+    getSellerInfo,
+    verifiedOnly,
+    selectedCategories,
+    selectedRegion,
+    debouncedSearchQuery,
+    searchCategory,
+    isVerifiedBuyer,
+    buyerLocationRef,
+    sortByNearest,
+  ]);
 
 
   return (
@@ -648,28 +847,72 @@ export const BuyerHome = () => {
                  (locale === 'en' ? order.gigTitleEn : order.gigTitleFr) ||
                  order.gigTitleEn ||
                  order.gigTitleFr;
+               const stageRank =
+                 order.status === 'completed'
+                   ? 4
+                   : order.status === 'delivered'
+                   ? 3
+                   : order.status === 'ongoing'
+                   ? 2
+                   : 1;
+               const statusBadge =
+                 order.status === 'completed'
+                   ? {
+                       label: locale === 'en' ? 'Completed' : 'Terminée',
+                       cls: 'bg-coffee text-cream border border-coffee',
+                     }
+                   : order.status === 'delivered'
+                   ? {
+                       label: locale === 'en' ? 'Delivered' : 'Livrée',
+                       cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+                     }
+                   : order.status === 'ongoing'
+                   ? {
+                       label: locale === 'en' ? 'Accepted' : 'Acceptée',
+                       cls: 'bg-gold/20 text-coffee-dark border border-gold/60',
+                     }
+                   : {
+                       label: locale === 'en' ? 'Pending' : 'En attente',
+                       cls: 'bg-cream text-coffee/80 border border-coffee/20',
+                     };
                return (
-               <div key={order.id} className="border border-coffee/10 rounded-xl p-3 text-sm relative group cursor-pointer hover:bg-cream-alt transition-colors" onClick={() => setActivityOrder(order)}>
+               <div key={order.id} className="border border-coffee/10 rounded-xl p-3 text-sm relative group cursor-pointer hover:bg-cream-alt transition-colors" onClick={() => setActivityOrderId(order.id)}>
                   <h4 className="font-bold text-coffee mb-0.5">
                     {locale === 'en' ? 'Order' : 'Commande'} #{order.id.slice(0,5)}
                   </h4>
                   {orderTitle && (
                     <p className="text-xs text-coffee/70 truncate mb-2">{orderTitle}</p>
                   )}
-                  <div className="flex justify-between items-center mb-3">
-                    <span className={`px-2 py-0.5 rounded text-xs font-bold ${order.status === 'completed' ? 'bg-coffee text-cream' : 'bg-cream border border-coffee text-coffee'}`}>
-                      {order.status === 'completed'
-                        ? (locale === 'en' ? 'Completed' : 'Terminée')
-                        : (locale === 'en' ? 'Ongoing' : 'En cours')}
+                  <div className="flex justify-between items-center mb-2">
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold ${statusBadge.cls}`}>
+                      {statusBadge.label}
                     </span>
-                    <span className="text-xs text-coffee/50 font-medium group-hover:text-coffee transition-colors">
-                      {locale === 'en' ? 'Activity' : 'Activité'} &rarr;
+                    <span className="text-xs text-coffee/55 font-medium group-hover:text-coffee transition-colors">
+                      {locale === 'en' ? 'Progress' : 'Suivi'} &rarr;
                     </span>
+                  </div>
+                  <div className="flex items-center gap-1 mb-3" aria-label={`Stage ${stageRank} of 4`}>
+                    {[1, 2, 3, 4].map((stepNum) => (
+                      <div
+                        key={stepNum}
+                        className={`h-1.5 flex-1 rounded-full transition-colors duration-300 ${
+                          stepNum <= stageRank
+                            ? order.status === 'completed'
+                              ? 'bg-coffee'
+                              : 'bg-gold'
+                            : 'bg-coffee/10'
+                        }`}
+                      />
+                    ))}
                   </div>
                   {order.status !== 'completed' && (
                     <button 
                       onClick={(e) => { e.stopPropagation(); handleWorkCompleted(order.id); }}
-                      className="w-full bg-coffee text-white py-1.5 rounded-lg font-medium hover:bg-espresso transition-colors shadow-sm relative z-10"
+                      className={`w-full py-1.5 rounded-lg font-medium transition-colors shadow-sm relative z-10 cursor-pointer ${
+                        order.status === 'delivered'
+                          ? 'bg-gold text-coffee-dark hover:bg-yellow-400 font-bold'
+                          : 'bg-coffee text-white hover:bg-espresso'
+                      }`}
                     >
                       {locale === 'en' ? 'Work Completed' : 'Travail Terminé'}
                     </button>
@@ -743,14 +986,85 @@ export const BuyerHome = () => {
           </div>
         ) : (
           <>
-            <div className="flex items-center justify-between mb-3 px-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-1">
               <p className="text-xs sm:text-sm font-medium text-coffee/65">
                 <AnimatedCounter value={filteredAndSortedGigs.length} className="font-bold text-coffee" />{' '}
                 {locale === 'en'
                   ? filteredAndSortedGigs.length === 1 ? 'service available' : 'services available'
                   : filteredAndSortedGigs.length === 1 ? 'service disponible' : 'services disponibles'}
               </p>
+
+              {isVerifiedBuyer && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {buyerReferenceLabel && (
+                    <span className="inline-flex items-center gap-1 text-coffee/70 font-medium px-2.5 py-1 rounded-full bg-white border border-coffee/10">
+                      <MapPin size={12} className="text-gold shrink-0" />
+                      {locale === 'en' ? `Near ${buyerReferenceLabel}` : `Près de ${buyerReferenceLabel}`}
+                    </span>
+                  )}
+                  {buyerLocationRef && (
+                    <button
+                      type="button"
+                      onClick={() => setSortByNearest((prev) => !prev)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer border ${
+                        sortByNearest
+                          ? 'bg-coffee text-cream border-coffee'
+                          : 'bg-white text-coffee/80 border-coffee/15 hover:bg-coffee/5'
+                      }`}
+                    >
+                      <Navigation size={11} />
+                      {locale === 'en' ? 'Nearest' : 'Plus proches'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleToggleGpsLocation}
+                    disabled={locatingGps}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer border disabled:opacity-60 ${
+                      buyerGpsCoords
+                        ? 'bg-gold text-coffee-dark border-gold'
+                        : 'bg-white text-coffee/80 border-coffee/15 hover:bg-coffee/5'
+                    }`}
+                    title={
+                      buyerGpsCoords
+                        ? locale === 'en'
+                          ? 'Switch back to profile location'
+                          : 'Revenir à la ville du profil'
+                        : locale === 'en'
+                        ? 'Use live GPS for closer distance estimates'
+                        : 'Utiliser le GPS pour une distance plus précise'
+                    }
+                  >
+                    <LocateFixed size={12} className={locatingGps ? 'animate-pulse' : ''} />
+                    {locatingGps
+                      ? locale === 'en'
+                        ? 'Locating...'
+                        : 'Localisation...'
+                      : buyerGpsCoords
+                      ? locale === 'en'
+                        ? 'GPS On'
+                        : 'GPS Actif'
+                      : locale === 'en'
+                      ? 'Use GPS'
+                      : 'Utiliser GPS'}
+                  </button>
+                  {!buyerLocationRef && (
+                    <button
+                      type="button"
+                      onClick={() => setProfileModalOpen(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold bg-cream-alt text-coffee border border-coffee/15 hover:bg-cream cursor-pointer"
+                    >
+                      {locale === 'en' ? 'Set city' : 'Définir ville'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+            {isVerifiedBuyer && gpsError && (
+              <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 mb-3">
+                {gpsError}
+              </p>
+            )}
             <motion.div layout className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               <AnimatePresence mode="popLayout">
                 {filteredAndSortedGigs.map(gig => (
@@ -759,6 +1073,7 @@ export const BuyerHome = () => {
                     gig={gig}
                     seller={getSellerInfo(gig.sellerId, gig.seller)}
                     locale={locale as 'en' | 'fr'}
+                    distanceLabel={getGigDistanceInfo(gig).label}
                     isExpanded={expandedGigId === gig.id}
                     onExpand={setExpandedGigId}
                     onSelectSeller={setSelectedSellerId}
@@ -867,6 +1182,14 @@ export const BuyerHome = () => {
                   <div>
                     <h3 className="text-xl sm:text-2xl font-display font-bold text-coffee mb-2">
                       {localized.title}
+                      {(() => {
+                        const dist = getGigDistanceInfo(expandedGig).label;
+                        return dist ? (
+                          <span className="ml-1.5 text-base sm:text-lg font-normal text-coffee/65 tabular-nums whitespace-nowrap">
+                            ({dist})
+                          </span>
+                        ) : null;
+                      })()}
                     </h3>
                     <p className="text-sm text-coffee/75 leading-relaxed whitespace-pre-line">
                       {localized.description ||
@@ -986,6 +1309,14 @@ export const BuyerHome = () => {
                               <div className="flex justify-between items-start mb-2">
                                 <h4 className="font-bold text-coffee text-lg leading-tight line-clamp-2">
                                   {getLocalizedGig(gig, locale).title}
+                                  {(() => {
+                                    const dist = getGigDistanceInfo(gig).label;
+                                    return dist ? (
+                                      <span className="ml-1.5 text-sm font-normal text-coffee/65 tabular-nums whitespace-nowrap">
+                                        ({dist})
+                                      </span>
+                                    ) : null;
+                                  })()}
                                 </h4>
                                 <span className="font-bold text-coffee text-lg shrink-0 ml-4">{gig.price.toLocaleString()} FCFA</span>
                               </div>
@@ -1047,11 +1378,11 @@ export const BuyerHome = () => {
       )}
 
       {/* Modals */}
-      {activityOrder && (
+      {activeActivityOrder && (
         <Suspense fallback={null}>
           <ActivityLogModal 
-            order={activityOrder} 
-            onClose={() => setActivityOrder(null)} 
+            order={activeActivityOrder} 
+            onClose={() => setActivityOrderId(null)} 
           />
         </Suspense>
       )}
